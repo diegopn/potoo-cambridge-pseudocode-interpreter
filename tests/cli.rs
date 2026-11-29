@@ -89,6 +89,16 @@ fn cli_executes_reference_feature_and_matches_exact_stdout() {
 }
 
 #[test]
+fn cli_preserves_unicode_right_and_mid_string_slices() {
+    let output = run_source(
+        "OUTPUT RIGHT(\"açã🙂\", 2)\nOUTPUT MID(\"açã🙂\", 2, 2)\nOUTPUT RIGHT(\"açã🙂\", 0)\nOUTPUT MID(\"açã🙂\", 5, 0)\n",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, "ã🙂\nçã\n\n\n".as_bytes());
+}
+
+#[test]
 fn cli_rejects_malformed_source_with_useful_diagnostic() {
     let output = run_source("OUTPUT\n", &["--edition", "2026"], None);
     assert_eq!(output.status.code(), Some(1));

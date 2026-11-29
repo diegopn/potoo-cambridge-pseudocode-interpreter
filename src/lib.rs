@@ -3468,13 +3468,21 @@ fn builtin<H: Host>(
                 return Err(runtime_error("RIGHT expects a STRING and an INTEGER"));
             };
             let count = as_integer(values[1].clone())?;
-            let chars: Vec<char> = text.chars().collect();
-            if count < 0 || count as usize > chars.len() {
+            if count < 0 {
                 return Err(runtime_error("RIGHT length is outside the string"));
             }
-            Some(Value::String(
-                chars[chars.len() - count as usize..].iter().collect(),
-            ))
+            let count = usize::try_from(count)
+                .map_err(|_| runtime_error("RIGHT length is outside the string"))?;
+            let byte_start = if count == 0 {
+                text.len()
+            } else {
+                text.char_indices()
+                    .rev()
+                    .nth(count - 1)
+                    .map(|(byte_index, _)| byte_index)
+                    .ok_or_else(|| runtime_error("RIGHT length is outside the string"))?
+            };
+            Some(Value::String(text[byte_start..].to_owned()))
         }
         "mid" => {
             if values.len() != 3 {
@@ -3485,19 +3493,21 @@ fn builtin<H: Host>(
             };
             let start = as_integer(values[1].clone())?;
             let count = as_integer(values[2].clone())?;
-            let chars: Vec<char> = text.chars().collect();
-            if start < 1
-                || count < 0
-                || start as usize - 1 > chars.len()
-                || start as usize - 1 + count as usize > chars.len()
-            {
+            if start < 1 || count < 0 {
                 return Err(runtime_error("MID range is outside the string"));
             }
-            Some(Value::String(
-                chars[start as usize - 1..start as usize - 1 + count as usize]
-                    .iter()
-                    .collect(),
-            ))
+            let start = usize::try_from(start - 1)
+                .map_err(|_| runtime_error("MID range is outside the string"))?;
+            let count = usize::try_from(count)
+                .map_err(|_| runtime_error("MID range is outside the string"))?;
+            let end = start
+                .checked_add(count)
+                .ok_or_else(|| runtime_error("MID range is outside the string"))?;
+            let byte_start = character_boundary(text, start)
+                .ok_or_else(|| runtime_error("MID range is outside the string"))?;
+            let byte_end = character_boundary(text, end)
+                .ok_or_else(|| runtime_error("MID range is outside the string"))?;
+            Some(Value::String(text[byte_start..byte_end].to_owned()))
         }
         "lcase" | "ucase" => {
             if values.len() != 1 {
@@ -3544,6 +3554,20 @@ fn builtin<H: Host>(
         _ => unreachable!("recognized built-in name"),
     };
     Ok(value)
+}
+
+fn character_boundary(text: &str, index: usize) -> Option<usize> {
+    if index == 0 {
+        return Some(0);
+    }
+    let mut count = 0;
+    for (byte_index, _) in text.char_indices() {
+        if count == index {
+            return Some(byte_index);
+        }
+        count += 1;
+    }
+    (count == index).then_some(text.len())
 }
 
 fn assign_target_type(expected: &Value, value: Value) -> Result<Value, RuntimeError> {
