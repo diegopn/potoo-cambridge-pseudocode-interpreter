@@ -23,7 +23,13 @@ This Rust package is part of the Potoo IDE ecosystem and is distributed independ
 
 The crate supports two explicit guide profiles: examinations in 2026 and examinations in 2027–2029.
 
-## Implemented subset
+## Original language references
+
+- [Cambridge 9618 pseudocode guide for 2026](https://www.cambridgeinternational.org/Images/697401-2026-pseudocode-guide-for-teachers.pdf)
+- [Cambridge 9618 pseudocode guide for 2027–2029](https://www.cambridgeinternational.org/Images/721401-2027-2029-pseudocode-guide.pdf)
+- [Potoo Cambridge pseudocode manual](https://diegopn.github.io/potoo-site/manual/cambridge-pseudocode/)
+
+## Supported language features
 
 - Explicit edition selection through `Edition::Cambridge2026` or `Edition::Cambridge2027To2029`.
 - Case-insensitive identifiers, scalar declarations, global and routine-local literal constants, and fixed one- or multi-dimensional arrays with declared lower bounds.
@@ -41,17 +47,42 @@ The parser records the chosen guide edition in the program and execution result.
 
 Set declarations and `DEFINE` constants are supported; set membership and mutation syntax is not defined in the selected guides. Edition-specific syntax beyond the shared core is not implemented. The CLI implements text-file modes; random-record operations require an embedding host to implement the `Host` file methods. The host controls paths, permissions, text encoding, and random-record storage. Date literals and scalar input use the documented `dd/mm/yyyy` format and are calendar-validated. The guides do not define text serialization formats for arrays, records, sets, pointers, or objects. The default `Host::input_value` parses scalar values from `input()` and requires a host override for compound values; the interpreter validates returned values against the declared type. Pointer input must provide an address meaningful to the current interpreter. Object assignment requires the same declared class. Addresses of routine-local variables expire when the routine returns. See [reference coverage](REFERENCE-COVERAGE.md) for these boundaries.
 
-## Library use
-
-Choose an edition, call `parse(source, edition)`, then `check(&program)` and `Interpreter::new(host).run(&program)`. Implement `Host` to supply input, output, and random values. Override `Host::input_value` when the host needs to provide an array, record, set, object, or pointer value.
-
-## Command line
+## Source example
 
 Save a Cambridge pseudocode program in `example.pseudo`:
 
 ```text
 OUTPUT "Hello, Cambridge!"
 ```
+
+## Development
+
+Use Rust 1.93 or later for local development. Run these commands from the repository root:
+
+```sh
+cargo fmt --all -- --check
+cargo check --locked
+cargo test --locked --all-targets
+```
+
+## License
+
+This project is licensed under [GPL-3.0-or-later](LICENSE).
+
+## Support
+
+<p align="left">
+  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
+
+## Project policies
+
+- [Code of conduct](CODE_OF_CONDUCT.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [GPL-3.0-or-later license](LICENSE)
+
+## Standalone command-line runner
 
 Run it with the examination edition your program targets:
 
@@ -62,18 +93,7 @@ potoo-cambridge --edition 2027-2029 example.pseudo
 
 The CLI reads a UTF-8 source file and connects `INPUT`, `OUTPUT`, and `RAND` to its host. It implements text-file modes; random-record operations require an embedding host.
 
-### Build and install from source
-
-With Rust and Cargo installed, build and install the CLI from this repository:
-
-```sh
-cargo build --release --locked --bin potoo-cambridge
-cargo install --path . --locked --bin potoo-cambridge
-```
-
-Cargo installs the command in its configured binary directory, usually `~/.cargo/bin`. Ensure that directory is on `PATH`, then run `potoo-cambridge --edition 2026 example.pseudo`.
-
-### Install a prebuilt release
+## Install a prebuilt runner
 
 After a release is published, download `SHA256SUMS` and the archive for your platform from the [GitHub Releases page](https://github.com/diegopn/potoo-cambridge-pseudocode-interpreter/releases). The archive names are:
 
@@ -123,21 +143,17 @@ $env:Path = "$installDir;$env:Path"
 
 The Windows commands add the user-writable install directory to your user `PATH`; open a new terminal to use the command in future sessions.
 
-## References
+## Install from source
 
-- [Cambridge 9618 pseudocode guide for 2026](https://www.cambridgeinternational.org/Images/697401-2026-pseudocode-guide-for-teachers.pdf)
-- [Cambridge 9618 pseudocode guide for 2027–2029](https://www.cambridgeinternational.org/Images/721401-2027-2029-pseudocode-guide.pdf)
-- [Potoo Cambridge pseudocode manual](https://diegopn.github.io/potoo-site/manual/cambridge-pseudocode/)
+With Rust and Cargo installed, build and install the CLI from this repository:
 
-## Support
+```sh
+cargo build --release --locked --bin potoo-cambridge
+cargo install --path . --locked --bin potoo-cambridge
+```
 
-<p align="left">
-  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
-</p>
+Cargo installs the command in its configured binary directory, usually `~/.cargo/bin`. Ensure that directory is on `PATH`, then run `potoo-cambridge --edition 2026 example.pseudo`.
 
-## Project policies
+## Use as a Rust library
 
-- [Code of conduct](CODE_OF_CONDUCT.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [GPL-3.0-or-later license](LICENSE)
+Choose an edition, call `parse(source, edition)`, then `check(&program)` and `Interpreter::new(host).run(&program)`. Implement `Host` to supply input, output, and random values. Override `Host::input_value` when the host needs to provide an array, record, set, object, or pointer value.
