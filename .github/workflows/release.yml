@@ -88,7 +88,7 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           cd release-assets
           sha256sum *.tar.gz *.zip > SHA256SUMS
-          notes="Initial release $tag. Native Cambridge pseudocode CLI builds for Linux x86_64-unknown-linux-gnu, Windows x86_64-pc-windows-msvc, Intel macOS x86_64-apple-darwin, and Apple silicon macOS aarch64-apple-darwin. Each archive contains potoo-cambridge and LICENSE. Select the required examination edition with --edition 2026 or --edition 2027-2029. The CLI supports text-file modes; random-record operations require an embedding host. See the [README](https://github.com/diegopn/potoo-cambridge-pseudocode-interpreter/blob/$tag/README.md) for installation and implementation limits; verify downloads with SHA256SUMS. GitHub source snapshots are separate from these binary packages."
+          notes="Release $tag. Native Cambridge pseudocode CLI builds for Linux x86_64-unknown-linux-gnu, Windows x86_64-pc-windows-msvc, Intel macOS x86_64-apple-darwin, and Apple silicon macOS aarch64-apple-darwin. Each archive contains potoo-cambridge and LICENSE. Select the required examination edition with --edition 2026 or --edition 2027-2029. The CLI supports text-file modes; random-record operations require an embedding host. See the [README](https://github.com/diegopn/potoo-cambridge-pseudocode-interpreter/blob/$tag/README.md) for installation and implementation limits; verify downloads with SHA256SUMS. GitHub source snapshots are separate from these binary packages."
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" *.tar.gz *.zip SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" \
