@@ -19,6 +19,17 @@
   <img alt="CLI" src="https://img.shields.io/badge/CLI-6A4C93?style=for-the-badge">
 </p>
 
+Practice Cambridge 9618 algorithms with explicit support for two documented guide editions.
+
+**Key features**
+
+- Select the 2026 or 2027–2029 guide profile for each program.
+- Use scalar values, bounded arrays, strings, and calendar-validated dates.
+- Write IF, CASE, FOR, WHILE, REPEAT, procedures, and functions.
+- Represent records, enumerated and set types, pointers, and classes.
+- Use host services for random values and random-record operations; the CLI handles text-file mode.
+
+
 This Rust package is part of the Potoo IDE ecosystem and is distributed independently from the desktop interface. Integration with the IDE has not been implemented or verified. Cambridge pseudocode is an assessment notation, not a general-purpose programming language.
 
 The crate supports two explicit guide profiles: examinations in 2026 and examinations in 2027–2029.
