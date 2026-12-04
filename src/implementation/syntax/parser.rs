@@ -67,42 +67,23 @@ impl ExprParser {
         Ok(left)
     }
     fn prefix(&mut self) -> Result<Expr, Diagnostic> {
-        let token = self.current().clone();
-        match token.kind {
-            Tk::Integer(n) => {
-                self.at += 1;
-                Ok(Expr::Integer(n))
-            }
-            Tk::Real(n) => {
-                self.at += 1;
-                Ok(Expr::Real(n))
-            }
-            Tk::Character(c) => {
-                self.at += 1;
-                Ok(Expr::Character(c))
-            }
-            Tk::String(s) => {
-                self.at += 1;
-                Ok(Expr::String(s))
-            }
-            Tk::Date(date) => {
-                self.at += 1;
-                Ok(Expr::Date(date))
-            }
+        let token_column = self.current().column;
+        match self.take_current_kind() {
+            Tk::Integer(n) => Ok(Expr::Integer(n)),
+            Tk::Real(n) => Ok(Expr::Real(n)),
+            Tk::Character(c) => Ok(Expr::Character(c)),
+            Tk::String(s) => Ok(Expr::String(s)),
+            Tk::Date(date) => Ok(Expr::Date(date)),
             Tk::Caret => {
-                self.at += 1;
                 Ok(Expr::AddressOf(Box::new(self.expression(7)?)))
             }
             Tk::Name(name) if eq(&name, "TRUE") => {
-                self.at += 1;
                 Ok(Expr::Boolean(true))
             }
             Tk::Name(name) if eq(&name, "FALSE") => {
-                self.at += 1;
                 Ok(Expr::Boolean(false))
             }
             Tk::Name(name) if eq(&name, "NEW") => {
-                self.at += 1;
                 let class = self.current().clone();
                 let Tk::Name(class_name) = class.kind else {
                     return Err(self.error("NEW requires a class name"));
@@ -112,14 +93,16 @@ impl ExprParser {
                 Ok(Expr::New(normalize(&class_name), self.argument_list()?))
             }
             Tk::Name(name) if eq(&name, "NOT") => {
-                self.at += 1;
                 Ok(Expr::Unary(Unary::Not, Box::new(self.expression(7)?)))
             }
             Tk::Name(name) if eq(&name, "DIV") || eq(&name, "MOD") => {
-                Err(self.error("binary operator missing left operand"))
+                Err(diag(
+                    self.line,
+                    token_column,
+                    "binary operator missing left operand",
+                ))
             }
             Tk::Name(name) => {
-                self.at += 1;
                 if self.take(&Tk::LParen) {
                     let mut args = Vec::new();
                     if self.current().kind != Tk::RParen {
@@ -138,11 +121,9 @@ impl ExprParser {
                 }
             }
             Tk::Minus => {
-                self.at += 1;
                 Ok(Expr::Unary(Unary::Negate, Box::new(self.expression(7)?)))
             }
             Tk::LParen => {
-                self.at += 1;
                 let expr = self.expression(0)?;
                 self.expect(Tk::RParen, "expected `)`")?;
                 Ok(expr)
@@ -150,7 +131,7 @@ impl ExprParser {
             _ => Err(Diagnostic {
                 span: Span {
                     line: self.line,
-                    column: token.column,
+                    column: token_column,
                 },
                 message: "expected expression".into(),
             }),
@@ -194,6 +175,11 @@ impl ExprParser {
     fn current(&self) -> &Token {
         &self.tokens[self.at.min(self.tokens.len() - 1)]
     }
+    fn take_current_kind(&mut self) -> Tk {
+        let at = self.at;
+        self.at += 1;
+        std::mem::replace(&mut self.tokens[at].kind, Tk::Eof)
+    }
     fn take(&mut self, expected: &Tk) -> bool {
         if std::mem::discriminant(&self.current().kind) == std::mem::discriminant(expected) {
             self.at += 1;
@@ -225,7 +211,7 @@ fn diag(line: usize, column: usize, message: impl Into<String>) -> Diagnostic {
 }
 
 struct Parser {
-    lines: Vec<(usize, String)>,
+    lines: Vec<(usize, std::sync::Arc<str>)>,
     at: usize,
     routine_body_depth: usize,
     variables: HashMap<String, Value>,
@@ -240,8 +226,8 @@ pub fn parse(source: &str, edition: Edition) -> Result<Program, Vec<Diagnostic>>
         .lines()
         .enumerate()
         .filter_map(|(i, raw)| {
-            let line = strip_comment(raw).trim().to_owned();
-            (!line.is_empty()).then_some((i + 1, line))
+            let line = strip_comment(raw).trim();
+            (!line.is_empty()).then(|| (i + 1, std::sync::Arc::<str>::from(line)))
         })
         .collect::<Vec<_>>();
     let mut parser = Parser {
@@ -257,20 +243,21 @@ pub fn parse(source: &str, edition: Edition) -> Result<Program, Vec<Diagnostic>>
     let mut body = Vec::new();
     while parser.at < parser.lines.len() {
         let (line, text) = parser.lines[parser.at].clone();
-        let upper = text.to_ascii_uppercase();
-        if upper.starts_with("DECLARE ") {
+        if starts_with_ascii_case(&text, "DECLARE ") {
             parser.at += 1;
             parser.declare(&text[8..], line).map_err(|e| vec![e])?;
-        } else if upper.starts_with("TYPE ") {
+        } else if starts_with_ascii_case(&text, "TYPE ") {
             parser.type_definition(line, &text).map_err(|e| vec![e])?;
-        } else if upper.starts_with("CLASS ") {
+        } else if starts_with_ascii_case(&text, "CLASS ") {
             parser.class_definition(line, &text).map_err(|e| vec![e])?;
-        } else if upper.starts_with("DEFINE ") {
+        } else if starts_with_ascii_case(&text, "DEFINE ") {
             parser.define(&text[7..], line).map_err(|e| vec![e])?;
-        } else if upper.starts_with("CONSTANT ") {
+        } else if starts_with_ascii_case(&text, "CONSTANT ") {
             parser.at += 1;
             parser.constant(&text[9..], line).map_err(|e| vec![e])?;
-        } else if upper.starts_with("PROCEDURE ") || upper.starts_with("FUNCTION ") {
+        } else if starts_with_ascii_case(&text, "PROCEDURE ")
+            || starts_with_ascii_case(&text, "FUNCTION ")
+        {
             let routine = parser.routine(line, &text).map_err(|e| vec![e])?;
             let key = normalize(&routine.name);
             if parser.routines.insert(key.clone(), routine).is_some() {
@@ -364,7 +351,7 @@ fn contains_return(body: &[Stmt]) -> bool {
     })
 }
 
-fn strip_comment(source: &str) -> String {
+fn strip_comment(source: &str) -> &str {
     let bytes = source.as_bytes();
     let mut quote = None;
     let mut i = 0;
@@ -382,11 +369,27 @@ fn strip_comment(source: &str) -> String {
                 quote
             };
         } else if quote.is_none() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            return source[..i].to_owned();
+            return &source[..i];
         }
         i += 1;
     }
-    source.to_owned()
+    source
+}
+
+fn starts_with_ascii_case(source: &str, prefix: &str) -> bool {
+    source
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+}
+
+fn find_ascii_case(source: &str, needle: &str) -> Option<usize> {
+    source.char_indices().find_map(|(byte, _)| {
+        source
+            .get(byte..)?
+            .get(..needle.len())
+            .filter(|candidate| candidate.eq_ignore_ascii_case(needle))
+            .map(|_| byte)
+    })
 }
 
 fn normalize(name: &str) -> String {
@@ -648,7 +651,7 @@ impl Parser {
             } else if source.to_ascii_uppercase().starts_with("PUBLIC ") {
                 (Visibility::Public, source[7..].trim())
             } else {
-                (Visibility::Public, source.as_str())
+                (Visibility::Public, source.as_ref())
             };
             let upper_member = member.to_ascii_uppercase();
             if upper_member.starts_with("PROCEDURE ") || upper_member.starts_with("FUNCTION ") {
@@ -898,10 +901,8 @@ impl Parser {
     }
 
     fn statement(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
-        let upper = source.to_ascii_uppercase();
-        if upper.starts_with("IF ") {
-            let then = upper
-                .find(" THEN")
+        if starts_with_ascii_case(source, "IF ") {
+            let then = find_ascii_case(source, " THEN")
                 .ok_or_else(|| diag(line, 1, "IF requires THEN"))?;
             let condition = ExprParser::parse(source[3..then].trim(), line)?;
             let yes = self.block_until(&["ELSE", "ENDIF"])?;
@@ -917,7 +918,7 @@ impl Parser {
             self.at += 1;
             return Ok(Stmt::If(condition, yes, no));
         }
-        if upper.starts_with("CASE OF ") {
+        if starts_with_ascii_case(source, "CASE OF ") {
             let selector = ExprParser::parse(source[8..].trim(), line)?;
             let mut arms = Vec::new();
             let mut otherwise_seen = false;
@@ -971,7 +972,7 @@ impl Parser {
             }
             return Err(diag(line, 1, "CASE is missing ENDCASE"));
         }
-        if upper.starts_with("FOR ") {
+        if starts_with_ascii_case(source, "FOR ") {
             let body_text = &source[4..];
             let arrow = body_text.find('←').or_else(|| body_text.find("<-"));
             let Some(arrow) = arrow else {
@@ -1018,8 +1019,8 @@ impl Parser {
             self.at += 1;
             return Ok(Stmt::For(name, start, end, step, body));
         }
-        if upper.starts_with("WHILE ") {
-            let condition_end = upper.find(" DO").unwrap_or(source.len());
+        if starts_with_ascii_case(source, "WHILE ") {
+            let condition_end = find_ascii_case(source, " DO").unwrap_or(source.len());
             let condition = ExprParser::parse(source[6..condition_end].trim(), line)?;
             let body = self.block_until(&["ENDWHILE"])?;
             if self.at >= self.lines.len() {
@@ -1039,7 +1040,7 @@ impl Parser {
             self.at += 1;
             return Ok(Stmt::Repeat(body, condition));
         }
-        if upper.starts_with("OPENFILE ") {
+        if starts_with_ascii_case(source, "OPENFILE ") {
             let rest = source[9..].trim();
             let Some(for_at) = find_word(rest, "FOR") else {
                 return Err(diag(line, 1, "OPENFILE requires FOR and a file mode"));
@@ -1054,7 +1055,7 @@ impl Parser {
             };
             return Ok(Stmt::OpenFile(path, mode));
         }
-        if upper.starts_with("READFILE ") {
+        if starts_with_ascii_case(source, "READFILE ") {
             let parts = split_commas(&source[9..]);
             if parts.len() != 2 {
                 return Err(diag(
@@ -1068,7 +1069,7 @@ impl Parser {
                 parse_target(parts[1].trim(), line)?,
             ));
         }
-        if upper.starts_with("WRITEFILE ") {
+        if starts_with_ascii_case(source, "WRITEFILE ") {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
                 return Err(diag(
@@ -1082,13 +1083,13 @@ impl Parser {
                 ExprParser::parse(parts[1].trim(), line)?,
             ));
         }
-        if upper.starts_with("CLOSEFILE ") {
+        if starts_with_ascii_case(source, "CLOSEFILE ") {
             return Ok(Stmt::CloseFile(ExprParser::parse(
                 source[10..].trim(),
                 line,
             )?));
         }
-        if upper.starts_with("SEEK ") {
+        if starts_with_ascii_case(source, "SEEK ") {
             let parts = split_commas(&source[5..]);
             if parts.len() != 2 {
                 return Err(diag(line, 1, "SEEK requires a file and record address"));
@@ -1098,7 +1099,7 @@ impl Parser {
                 ExprParser::parse(parts[1].trim(), line)?,
             ));
         }
-        if upper.starts_with("GETRECORD ") {
+        if starts_with_ascii_case(source, "GETRECORD ") {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
                 return Err(diag(
@@ -1112,7 +1113,7 @@ impl Parser {
                 parse_target(parts[1].trim(), line)?,
             ));
         }
-        if upper.starts_with("PUTRECORD ") {
+        if starts_with_ascii_case(source, "PUTRECORD ") {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
                 return Err(diag(line, 1, "PUTRECORD requires a file and record value"));
@@ -1122,21 +1123,21 @@ impl Parser {
                 ExprParser::parse(parts[1].trim(), line)?,
             ));
         }
-        if upper.starts_with("INPUT ") {
+        if starts_with_ascii_case(source, "INPUT ") {
             return Ok(Stmt::Input(parse_target(source[6..].trim(), line)?));
         }
-        if upper.starts_with("OUTPUT ") {
+        if starts_with_ascii_case(source, "OUTPUT ") {
             let expressions = split_commas(&source[7..])
                 .into_iter()
                 .map(|s| ExprParser::parse(s.trim(), line))
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(Stmt::Output(expressions));
         }
-        if upper.starts_with("CALL ") {
+        if starts_with_ascii_case(source, "CALL ") {
             let (name, args) = call_parts(source[5..].trim(), line)?;
             return Ok(Stmt::Call(name, args));
         }
-        if upper.starts_with("SUPER.") {
+        if starts_with_ascii_case(source, "SUPER.") {
             let expression = ExprParser::parse(source, line)?;
             if let Expr::MethodCall(receiver, name, args) = expression {
                 if matches!(*receiver, Expr::Variable(ref keyword) if eq(keyword, "SUPER")) {
@@ -1145,7 +1146,7 @@ impl Parser {
             }
             return Err(diag(line, 1, "SUPER requires a parent-class method call"));
         }
-        if upper == "RETURN" || upper.starts_with("RETURN ") {
+        if source.eq_ignore_ascii_case("RETURN") || starts_with_ascii_case(source, "RETURN ") {
             let rest = source[6..].trim();
             return Ok(Stmt::Return(if rest.is_empty() {
                 None
@@ -1297,15 +1298,16 @@ fn valid_identifier(name: &str) -> bool {
 }
 
 fn split_commas(source: &str) -> Vec<&str> {
+    if !source.contains(',') {
+        return vec![source];
+    }
     let mut result = Vec::new();
     let (mut start, mut depth, mut quote) = (0, 0_i32, None);
-    let chars: Vec<(usize, char)> = source.char_indices().collect();
-    let mut index = 0;
-    while index < chars.len() {
-        let (byte, c) = chars[index];
+    let mut chars = source.char_indices().peekable();
+    while let Some((byte, c)) = chars.next() {
         if c == '"' || c == '\'' {
-            if quote == Some(c) && chars.get(index + 1).is_some_and(|(_, next)| *next == c) {
-                index += 2;
+            if quote == Some(c) && chars.peek().is_some_and(|(_, next)| *next == c) {
+                chars.next();
                 continue;
             }
             quote = if quote == Some(c) {
@@ -1326,7 +1328,6 @@ fn split_commas(source: &str) -> Vec<&str> {
                 _ => {}
             }
         }
-        index += 1;
     }
     result.push(&source[start..]);
     result
@@ -1356,20 +1357,14 @@ fn case_colon(source: &str) -> Option<usize> {
 }
 
 fn find_word(source: &str, word: &str) -> Option<usize> {
-    let upper = source.to_ascii_uppercase();
-    let needle = format!(" {word} ");
-    let chars = source.char_indices().collect::<Vec<_>>();
     let mut quote = None;
-    let mut at = 0;
-    while at < chars.len() {
-        let (byte, character) = chars[at];
+    let mut chars = source.char_indices().peekable();
+    while let Some((byte, character)) = chars.next() {
         if matches!(character, '"' | '\'' | 'ꞌ') {
             if quote == Some(character)
-                && chars
-                    .get(at + 1)
-                    .is_some_and(|(_, next)| *next == character)
+                && chars.peek().is_some_and(|(_, next)| *next == character)
             {
-                at += 2;
+                chars.next();
                 continue;
             }
             quote = if quote == Some(character) {
@@ -1379,20 +1374,30 @@ fn find_word(source: &str, word: &str) -> Option<usize> {
             } else {
                 quote
             };
-        } else if quote.is_none() && upper[byte..].starts_with(&needle) {
+        } else if quote.is_none() && starts_with_word(source, byte, word) {
             return Some(byte + 1);
         }
-        at += 1;
     }
     None
 }
 
+fn starts_with_word(source: &str, byte: usize, word: &str) -> bool {
+    let Some(rest) = source.get(byte..) else {
+        return false;
+    };
+    if !rest.starts_with(' ') {
+        return false;
+    }
+    let word_end = 1 + word.len();
+    rest.get(1..word_end)
+        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(word))
+        && rest.as_bytes().get(word_end) == Some(&b' ')
+}
+
 fn assignment_arrow(source: &str) -> Option<usize> {
     let (mut depth, mut quote) = (0_i32, None);
-    let chars: Vec<(usize, char)> = source.char_indices().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let (byte, c) = chars[i];
+    let mut chars = source.char_indices().peekable();
+    while let Some((byte, c)) = chars.next() {
         if c == '"' || c == '\'' {
             quote = if quote == Some(c) {
                 None
@@ -1406,13 +1411,12 @@ fn assignment_arrow(source: &str) -> Option<usize> {
                 '(' | '[' => depth += 1,
                 ')' | ']' => depth -= 1,
                 '←' if depth == 0 => return Some(byte),
-                '<' if depth == 0 && chars.get(i + 1).is_some_and(|(_, next)| *next == '-') => {
+                '<' if depth == 0 && chars.peek().is_some_and(|(_, next)| *next == '-') => {
                     return Some(byte);
                 }
                 _ => {}
             }
         }
-        i += 1;
     }
     None
 }

@@ -99,6 +99,37 @@ fn cli_preserves_unicode_right_and_mid_string_slices() {
 }
 
 #[test]
+fn cli_preserves_unicode_columns_doubled_quotes_escapes_and_date_literals() {
+    let output = run_source(
+        "OUTPUT \"á🙂\" §\nOUTPUT \"he said \"\"ok\"\"\"\nOUTPUT \"line\\nfeed\"\nOUTPUT '🙂'\nOUTPUT 29/02/2024\n",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("1:6:"));
+
+    let output = run_source(
+        "OUTPUT \"he said \"\"ok\"\"\"\nOUTPUT \"line\\nfeed\\tend\"\nOUTPUT '🙂'\nOUTPUT 29/02/2024\n",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(
+        &output,
+        "he said \"ok\"\nline\nfeed\tend\n🙂\n29/02/2024\n".as_bytes(),
+    );
+}
+
+#[test]
+fn cli_keeps_commas_in_strings_and_function_arguments() {
+    let output = run_source(
+        "OUTPUT \"one,two\"\nOUTPUT RIGHT(\"a,b\", 1)\n",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, b"one,two\nb\n");
+}
+
+#[test]
 fn cli_rejects_malformed_source_with_useful_diagnostic() {
     let output = run_source("OUTPUT\n", &["--edition", "2026"], None);
     assert_eq!(output.status.code(), Some(1));
