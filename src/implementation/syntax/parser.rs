@@ -221,12 +221,45 @@ struct Parser {
     classes: HashMap<String, ClassDef>,
 }
 
+fn trim_source_line(source: &str) -> &str {
+    let bytes = source.as_bytes();
+    let has_ascii_whitespace_at_edge = bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_whitespace())
+        || bytes
+            .last()
+            .is_some_and(|byte| byte.is_ascii_whitespace());
+
+    if has_ascii_whitespace_at_edge {
+        source.trim_ascii().trim()
+    } else {
+        source.trim()
+    }
+}
+
+#[cfg(test)]
+mod whitespace_tests {
+    use super::trim_source_line;
+
+    #[test]
+    fn line_trimming_matches_unicode_whitespace_semantics() {
+        for source in [
+            " \tDECLARE value : INTEGER \r\n",
+            "\u{2003}DECLARE value : INTEGER\u{00a0}",
+            " \u{2003}DECLARE value : INTEGER\u{00a0}\t",
+            "\u{2003} \t",
+        ] {
+            assert_eq!(trim_source_line(source), source.trim());
+        }
+    }
+}
+
 pub fn parse(source: &str, edition: Edition) -> Result<Program, Vec<Diagnostic>> {
     let lines = source
         .lines()
         .enumerate()
         .filter_map(|(i, raw)| {
-            let line = strip_comment(raw).trim();
+            let line = trim_source_line(strip_comment(raw));
             (!line.is_empty()).then(|| (i + 1, std::sync::Arc::<str>::from(line)))
         })
         .collect::<Vec<_>>();
