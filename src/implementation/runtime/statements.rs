@@ -52,90 +52,13 @@ impl<H: Host> Runtime<'_, H> {
                     }
                     self.host.output(&text).map_err(runtime_error)?;
                 }
-                Stmt::If(condition, yes, no) => {
-                    let branch = if as_bool(self.evaluate(variables, condition)?)? {
-                        yes
-                    } else {
-                        no
-                    };
-                    match self.execute_block(variables, branch)? {
-                        Flow::Next => {}
-                        flow @ Flow::Return(_) => return Ok(flow),
-                    }
-                }
-                Stmt::Case(selector, arms) => {
-                    let selected = self.evaluate(variables, selector)?;
-                    let mut default = None;
-                    let mut match_body = None;
-                    for arm in arms {
-                        let Some(lower) = &arm.lower else {
-                            default = Some(&arm.body);
-                            continue;
-                        };
-                        let lower = self.evaluate(variables, lower)?;
-                        let matches = if let Some(upper) = &arm.upper {
-                            let upper = self.evaluate(variables, upper)?;
-                            let above = as_bool(binary(selected.clone(), Op::Ge, lower)?)?;
-                            let below = as_bool(binary(selected.clone(), Op::Le, upper)?)?;
-                            above && below
-                        } else {
-                            values_equal(&selected, &lower)
-                        };
-                        if matches {
-                            match_body = Some(&arm.body);
-                            break;
-                        }
-                    }
-                    if let Some(body) = match_body.or(default) {
-                        match self.execute_block(variables, body)? {
-                            Flow::Next => {}
-                            flow @ Flow::Return(_) => return Ok(flow),
-                        }
-                    }
-                }
-                Stmt::For(name, start, end, step, body) => {
-                    let key = normalize(name);
-                    if !variables.contains_key(&key) {
-                        return Err(runtime_error(format!("undeclared FOR counter `{name}`")));
-                    }
-                    let target = Target::Variable(key);
-                    let mut value = as_integer(self.evaluate(variables, start)?)?;
-                    let end = as_integer(self.evaluate(variables, end)?)?;
-                    let step = as_integer(self.evaluate(variables, step)?)?;
-                    if step == 0 {
-                        return Err(runtime_error("FOR step cannot be zero"));
-                    }
-                    while if step > 0 { value <= end } else { value >= end } {
-                        self.loop_tick()?;
-                        self.assign_target(&target, Value::Integer(value), variables)?;
-                        match self.execute_block(variables, body)? {
-                            Flow::Next => {}
-                            flow @ Flow::Return(_) => return Ok(flow),
-                        }
-                        let Some(next) = value.checked_add(step) else {
-                            break;
-                        };
-                        value = next;
-                    }
-                }
-                Stmt::While(condition, body) => {
-                    while as_bool(self.evaluate(variables, condition)?)? {
-                        self.loop_tick()?;
-                        match self.execute_block(variables, body)? {
-                            Flow::Next => {}
-                            flow @ Flow::Return(_) => return Ok(flow),
-                        }
-                    }
-                }
-                Stmt::Repeat(body, condition) => loop {
-                    self.loop_tick()?;
-                    match self.execute_block(variables, body)? {
-                        Flow::Next => {}
-                        flow @ Flow::Return(_) => return Ok(flow),
-                    }
-                    if as_bool(self.evaluate(variables, condition)?)? {
-                        break;
-                    }
+                Stmt::If(..)
+                | Stmt::Case(..)
+                | Stmt::For(..)
+                | Stmt::While(..)
+                | Stmt::Repeat(..) => match self.execute_control_statement(variables, statement)? {
+                    Flow::Next => {}
+                    flow @ Flow::Return(_) => return Ok(flow),
                 },
                 Stmt::Call(name, args) => {
                     self.call_routine(variables, name, args, false)?;
@@ -243,6 +166,102 @@ impl<H: Host> Runtime<'_, H> {
                         .map_err(runtime_error)?;
                 }
             }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn execute_control_statement(
+        &mut self,
+        variables: &mut HashMap<String, Value>,
+        statement: &Stmt,
+    ) -> Result<Flow, RuntimeError> {
+        match statement {
+            Stmt::If(condition, yes, no) => {
+                let branch = if as_bool(self.evaluate(variables, condition)?)? {
+                    yes
+                } else {
+                    no
+                };
+                match self.execute_block(variables, branch)? {
+                    Flow::Next => {}
+                    flow @ Flow::Return(_) => return Ok(flow),
+                }
+            }
+            Stmt::Case(selector, arms) => {
+                let selected = self.evaluate(variables, selector)?;
+                let mut default = None;
+                let mut match_body = None;
+                for arm in arms {
+                    let Some(lower) = &arm.lower else {
+                        default = Some(&arm.body);
+                        continue;
+                    };
+                    let lower = self.evaluate(variables, lower)?;
+                    let matches = if let Some(upper) = &arm.upper {
+                        let upper = self.evaluate(variables, upper)?;
+                        let above = as_bool(binary(selected.clone(), Op::Ge, lower)?)?;
+                        let below = as_bool(binary(selected.clone(), Op::Le, upper)?)?;
+                        above && below
+                    } else {
+                        values_equal(&selected, &lower)
+                    };
+                    if matches {
+                        match_body = Some(&arm.body);
+                        break;
+                    }
+                }
+                if let Some(body) = match_body.or(default) {
+                    match self.execute_block(variables, body)? {
+                        Flow::Next => {}
+                        flow @ Flow::Return(_) => return Ok(flow),
+                    }
+                }
+            }
+            Stmt::For(name, start, end, step, body) => {
+                let key = normalize(name);
+                if !variables.contains_key(&key) {
+                    return Err(runtime_error(format!("undeclared FOR counter `{name}`")));
+                }
+                let target = Target::Variable(key);
+                let mut value = as_integer(self.evaluate(variables, start)?)?;
+                let end = as_integer(self.evaluate(variables, end)?)?;
+                let step = as_integer(self.evaluate(variables, step)?)?;
+                if step == 0 {
+                    return Err(runtime_error("FOR step cannot be zero"));
+                }
+                while if step > 0 { value <= end } else { value >= end } {
+                    self.loop_tick()?;
+                    self.assign_target(&target, Value::Integer(value), variables)?;
+                    match self.execute_block(variables, body)? {
+                        Flow::Next => {}
+                        flow @ Flow::Return(_) => return Ok(flow),
+                    }
+                    let Some(next) = value.checked_add(step) else {
+                        break;
+                    };
+                    value = next;
+                }
+            }
+            Stmt::While(condition, body) => {
+                while as_bool(self.evaluate(variables, condition)?)? {
+                    self.loop_tick()?;
+                    match self.execute_block(variables, body)? {
+                        Flow::Next => {}
+                        flow @ Flow::Return(_) => return Ok(flow),
+                    }
+                }
+            }
+            Stmt::Repeat(body, condition) => loop {
+                self.loop_tick()?;
+                match self.execute_block(variables, body)? {
+                    Flow::Next => {}
+                    flow @ Flow::Return(_) => return Ok(flow),
+                }
+                if as_bool(self.evaluate(variables, condition)?)? {
+                    break;
+                }
+            },
+            _ => unreachable!("execute_control_statement received an unrelated statement"),
         }
         Ok(Flow::Next)
     }
