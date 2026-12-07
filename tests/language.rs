@@ -48,3 +48,28 @@ fn for_loop_then_byref_call_keeps_final_caller_value() {
 
     assert_eq!(execution.variables.get("total"), Some(&Value::Integer(7)));
 }
+
+#[test]
+fn method_byref_keeps_resolved_receiver_when_later_argument_replaces_it() {
+    let source = "CLASS Counter\n  DECLARE value : INTEGER\n  PROCEDURE Change(BYREF amount : INTEGER, BYVAL delta : INTEGER)\n    amount <- amount + delta\n    value <- value + delta\n  ENDPROCEDURE\nENDCLASS\nDECLARE total : INTEGER\nDECLARE counter : Counter\ntotal <- 6\ncounter <- NEW Counter()\ncounter.value <- 10\nFUNCTION ReplaceCounter() RETURNS INTEGER\n  counter <- NEW Counter()\n  RETURN 2\nENDFUNCTION\ncounter.Change(total, ReplaceCounter())\nOUTPUT total, counter.value";
+    let program = parse(source, Edition::Cambridge2026).expect("source should parse");
+    check(&program).expect("source should pass semantic checks");
+    let execution = Interpreter::new(QuietHost)
+        .run(&program)
+        .expect("source should run");
+
+    assert_eq!(execution.variables.get("total"), Some(&Value::Integer(8)));
+    assert_eq!(
+        execution
+            .variables
+            .get("counter")
+            .and_then(|value| match value {
+                Value::Object { fields, .. } => fields
+                    .iter()
+                    .find(|(name, _)| name == "value")
+                    .map(|(_, value)| value),
+                _ => None,
+            }),
+        Some(&Value::Integer(12))
+    );
+}
