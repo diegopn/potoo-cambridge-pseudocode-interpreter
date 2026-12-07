@@ -9,6 +9,9 @@ homepage = "https://diegopn.github.io/potoo-site/manual/cambridge-pseudocode/"
 readme = "README.md"
 description = "A Rust interpreter for the documented core of Cambridge 9618 pseudocode."
 
+[profile.release]
+strip = "symbols"
+
 [lib]
 name = "potoo_cambridge_pseudocode_interpreter"
 path = "src/lib.rs"

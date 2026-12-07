@@ -1,3 +1,6 @@
+use super::super::model::{CalendarDate, Diagnostic, Tk, Token};
+use super::diag;
+
 fn scan_date_literal(
     source: &str,
     start: usize,
@@ -8,13 +11,9 @@ fn scan_date_literal(
     if start + 10 > bytes.len()
         || !bytes[start..start + 2].iter().all(u8::is_ascii_digit)
         || bytes[start + 2] != b'/'
-        || !bytes[start + 3..start + 5]
-            .iter()
-            .all(u8::is_ascii_digit)
+        || !bytes[start + 3..start + 5].iter().all(u8::is_ascii_digit)
         || bytes[start + 5] != b'/'
-        || !bytes[start + 6..start + 10]
-            .iter()
-            .all(u8::is_ascii_digit)
+        || !bytes[start + 6..start + 10].iter().all(u8::is_ascii_digit)
         || bytes.get(start + 10).is_some_and(u8::is_ascii_digit)
     {
         return Ok(None);
@@ -39,12 +38,12 @@ fn scan_date_literal(
         })
 }
 
-fn parse_date_text(source: &str) -> Option<CalendarDate> {
+pub(in crate::implementation) fn parse_date_text(source: &str) -> Option<CalendarDate> {
     let (date, end) = scan_date_literal(source, 0, 0, 1).ok().flatten()?;
     (end == source.len()).then_some(date)
 }
 
-fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
+pub(super) fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
     let mut at = 0;
     let mut column = 1;
     let mut tokens = Vec::new();
@@ -79,7 +78,10 @@ fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
                         value
                             .get_or_insert_with(String::new)
                             .push_str(&source[segment_start..at]);
-                        value.as_mut().expect("quoted string initializes the value").push(quote);
+                        value
+                            .as_mut()
+                            .expect("quoted string initializes the value")
+                            .push(quote);
                         at = next_at + quote.len_utf8();
                         column += 2;
                         segment_start = at;
@@ -99,14 +101,15 @@ fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
                     let Some(next) = source.get(at..).and_then(|tail| tail.chars().next()) else {
                         break;
                     };
-                    value.as_mut().expect("escape initializes the string").push(
-                        match next {
+                    value
+                        .as_mut()
+                        .expect("escape initializes the string")
+                        .push(match next {
                             'n' => '\n',
                             'r' => '\r',
                             't' => '\t',
                             other => other,
-                        },
-                    );
+                        });
                     at += next.len_utf8();
                     column += 1;
                     segment_start = at;
@@ -186,9 +189,10 @@ fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
                         .map_err(|_| diag(line, token_column, "invalid real literal"))?,
                 )
             } else {
-                Tk::Integer(raw.parse().map_err(|_| {
-                    diag(line, token_column, "integer literal out of range")
-                })?)
+                Tk::Integer(
+                    raw.parse()
+                        .map_err(|_| diag(line, token_column, "integer literal out of range"))?,
+                )
             };
             tokens.push(Token {
                 kind,
@@ -249,7 +253,9 @@ fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
             };
             if let Some(paired) = pair {
                 kind = paired;
-                at += next.expect("paired operator has a following character").len_utf8();
+                at += next
+                    .expect("paired operator has a following character")
+                    .len_utf8();
                 column += 1;
             }
             tokens.push(Token {

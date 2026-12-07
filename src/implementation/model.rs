@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::fmt;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
     Cambridge2026,
@@ -43,7 +46,7 @@ pub struct CalendarDate {
 }
 
 impl CalendarDate {
-    fn new(day: u8, month: u8, year: u16) -> Option<Self> {
+    pub(super) fn new(day: u8, month: u8, year: u16) -> Option<Self> {
         if year == 0 {
             return None;
         }
@@ -148,60 +151,60 @@ impl fmt::Display for Value {
 #[derive(Clone, Debug)]
 pub struct Program {
     pub edition: Edition,
-    variables: HashMap<String, Value>,
-    constants: HashMap<String, Value>,
-    types: HashMap<String, Value>,
-    routines: HashMap<String, Routine>,
-    classes: HashMap<String, ClassDef>,
-    body: Vec<Stmt>,
+    pub(super) variables: HashMap<String, Value>,
+    pub(super) constants: HashMap<String, Value>,
+    pub(super) types: HashMap<String, Value>,
+    pub(super) routines: HashMap<String, Routine>,
+    pub(super) classes: HashMap<String, ClassDef>,
+    pub(super) body: Vec<Stmt>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Visibility {
+pub(super) enum Visibility {
     Public,
     Private,
 }
 
 #[derive(Clone, Debug)]
-struct ClassField {
-    name: String,
-    owner: String,
-    visibility: Visibility,
-    value: Value,
+pub(super) struct ClassField {
+    pub(super) name: String,
+    pub(super) owner: String,
+    pub(super) visibility: Visibility,
+    pub(super) value: Value,
 }
 
 #[derive(Clone, Debug)]
-struct ClassMethod {
-    routine: Routine,
-    owner: String,
-    visibility: Visibility,
+pub(super) struct ClassMethod {
+    pub(super) routine: Routine,
+    pub(super) owner: String,
+    pub(super) visibility: Visibility,
 }
 
 #[derive(Clone, Debug)]
-struct ClassDef {
-    parent: Option<String>,
-    fields: Vec<ClassField>,
-    methods: HashMap<String, ClassMethod>,
+pub(super) struct ClassDef {
+    pub(super) parent: Option<String>,
+    pub(super) fields: Vec<ClassField>,
+    pub(super) methods: HashMap<String, ClassMethod>,
 }
 
 #[derive(Clone, Debug)]
-struct Routine {
-    name: String,
-    parameters: Vec<RoutineParameter>,
-    return_type: Option<String>,
-    body: Vec<Stmt>,
-    line: usize,
+pub(super) struct Routine {
+    pub(super) name: String,
+    pub(super) parameters: Vec<RoutineParameter>,
+    pub(super) return_type: Option<String>,
+    pub(super) body: Vec<Stmt>,
+    pub(super) line: usize,
 }
 
 #[derive(Clone, Debug)]
-struct RoutineParameter {
-    name: String,
-    type_name: String,
-    by_reference: bool,
+pub(super) struct RoutineParameter {
+    pub(super) name: String,
+    pub(super) type_name: String,
+    pub(super) by_reference: bool,
 }
 
 #[derive(Clone, Debug)]
-enum Stmt {
+pub(super) enum Stmt {
     Declare(String, Value),
     Constant(String, Value),
     Assign(Target, Expr),
@@ -234,14 +237,14 @@ pub enum FileMode {
 }
 
 #[derive(Clone, Debug)]
-struct CaseArm {
-    lower: Option<Expr>,
-    upper: Option<Expr>,
-    body: Vec<Stmt>,
+pub(super) struct CaseArm {
+    pub(super) lower: Option<Expr>,
+    pub(super) upper: Option<Expr>,
+    pub(super) body: Vec<Stmt>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Target {
+pub(super) enum Target {
     Variable(String),
     Index(String, Vec<Expr>),
     Field(Box<Target>, String),
@@ -250,7 +253,7 @@ enum Target {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Expr {
+pub(super) enum Expr {
     Integer(i64),
     Real(f64),
     Character(char),
@@ -271,12 +274,12 @@ enum Expr {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Unary {
+pub(super) enum Unary {
     Negate,
     Not,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
+pub(super) enum Op {
     Add,
     Sub,
     Mul,
@@ -295,7 +298,7 @@ enum Op {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Tk {
+pub(super) enum Tk {
     Integer(i64),
     Real(f64),
     Character(char),
@@ -325,7 +328,7 @@ enum Tk {
     Eof,
 }
 #[derive(Clone, Debug)]
-struct Token {
-    kind: Tk,
-    column: usize,
+pub(super) struct Token {
+    pub(super) kind: Tk,
+    pub(super) column: usize,
 }
