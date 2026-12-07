@@ -36,3 +36,15 @@ fn case_insensitive_identifiers_and_byref_assignment_preserve_caller_values() {
 
     assert_eq!(execution.variables.get("total"), Some(&Value::Integer(2)));
 }
+
+#[test]
+fn for_loop_then_byref_call_keeps_final_caller_value() {
+    let source = "DECLARE total : INTEGER\nDECLARE counter : INTEGER\nPROCEDURE Increment(BYREF amount : INTEGER)\n  amount <- amount + 1\nENDPROCEDURE\ntotal <- 0\nFOR counter <- 1 TO 3\n  total <- total + counter\nNEXT counter\nCALL Increment(total)\nOUTPUT total";
+    let program = parse(source, Edition::Cambridge2026).expect("source should parse");
+    check(&program).expect("source should pass semantic checks");
+    let execution = Interpreter::new(QuietHost)
+        .run(&program)
+        .expect("source should run");
+
+    assert_eq!(execution.variables.get("total"), Some(&Value::Integer(7)));
+}

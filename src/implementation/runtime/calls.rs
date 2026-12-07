@@ -1,5 +1,17 @@
 use super::*;
 
+struct ResolvedMethodTarget {
+    target: Target,
+    method: ClassMethod,
+    actual_class: String,
+    object: Value,
+}
+
+struct AppliedMethodArguments {
+    evaluated_args: Vec<Value>,
+    reference_bindings: Vec<(String, Target)>,
+}
+
 impl<H: Host> Runtime<'_, H> {
     pub(super) fn call_method_expression(
         &mut self,
@@ -34,71 +46,24 @@ impl<H: Host> Runtime<'_, H> {
         args: &[Expr],
         expect_function: bool,
     ) -> Result<Option<Value>, RuntimeError> {
-        let method = self.method_from_class(lookup_class, method_name)?;
-        if method.visibility == Visibility::Private
-            && self.current_class.as_deref() != Some(method.owner.as_str())
-        {
-            return Err(runtime_error(format!(
-                "private method `{method_name}` is not accessible here"
-            )));
-        }
+        let ResolvedMethodTarget {
+            target,
+            method,
+            actual_class,
+            object,
+        } = self.resolve_method_target(
+            caller,
+            target,
+            lookup_class,
+            method_name,
+            args.len(),
+            expect_function,
+        )?;
         let routine = method.routine;
-        if routine.return_type.is_some() != expect_function {
-            return Err(runtime_error(format!(
-                "method `{}` called in the wrong context",
-                routine.name
-            )));
-        }
-        if args.len() != routine.parameters.len() {
-            return Err(runtime_error(format!(
-                "`{}` expects {} argument(s), received {}",
-                routine.name,
-                routine.parameters.len(),
-                args.len()
-            )));
-        }
-        if self.recursion_depth >= self.recursion_limit {
-            return Err(runtime_error("routine recursion limit exceeded"));
-        }
-
-        let object = self.target_value(&target, caller)?;
-        let Value::Object {
-            class_name: actual_class,
-            ..
-        } = object.clone()
-        else {
-            return Err(runtime_error("method receiver must be an object"));
-        };
-        let mut evaluated_args = Vec::with_capacity(args.len());
-        let mut reference_bindings = Vec::new();
-        for (parameter, argument) in routine.parameters.iter().zip(args) {
-            let (value, reference_target) = if parameter.by_reference {
-                let argument_target = expression_target(argument)?;
-                let argument_target = self.freeze_target(caller, argument_target)?;
-                let argument_target = self
-                    .aliased_target(&argument_target)
-                    .unwrap_or(argument_target);
-                if target_root_name(&argument_target)
-                    .is_some_and(|root| self.is_constant_name(root))
-                {
-                    return Err(runtime_error("BYREF argument cannot refer to a constant"));
-                }
-                let value = self.target_value(&argument_target, caller)?;
-                (value, Some(argument_target))
-            } else {
-                (self.evaluate(caller, argument)?, None)
-            };
-            if !value_matches_type(&value, &parameter.type_name, &self.program.types) {
-                return Err(runtime_error(format!(
-                    "argument '{}' does not match {}",
-                    parameter.name, parameter.type_name
-                )));
-            }
-            if let Some(target) = reference_target {
-                reference_bindings.push((normalize(&parameter.name), target));
-            }
-            evaluated_args.push(value);
-        }
+        let AppliedMethodArguments {
+            evaluated_args,
+            reference_bindings,
+        } = self.apply_method_arguments(caller, &routine, args)?;
 
         let local_declarations = declared_local_initializers(&routine.body);
         let local_constants = declared_local_constants(&routine.body)
@@ -227,6 +192,100 @@ impl<H: Host> Runtime<'_, H> {
             ))),
             (None, Flow::Next) => Ok(None),
         }
+    }
+
+    fn resolve_method_target(
+        &mut self,
+        caller: &mut HashMap<String, Value>,
+        target: Target,
+        lookup_class: &str,
+        method_name: &str,
+        argument_count: usize,
+        expect_function: bool,
+    ) -> Result<ResolvedMethodTarget, RuntimeError> {
+        let method = self.method_from_class(lookup_class, method_name)?;
+        if method.visibility == Visibility::Private
+            && self.current_class.as_deref() != Some(method.owner.as_str())
+        {
+            return Err(runtime_error(format!(
+                "private method `{method_name}` is not accessible here"
+            )));
+        }
+        let routine = &method.routine;
+        if routine.return_type.is_some() != expect_function {
+            return Err(runtime_error(format!(
+                "method `{}` called in the wrong context",
+                routine.name
+            )));
+        }
+        if argument_count != routine.parameters.len() {
+            return Err(runtime_error(format!(
+                "`{}` expects {} argument(s), received {}",
+                routine.name,
+                routine.parameters.len(),
+                argument_count
+            )));
+        }
+        if self.recursion_depth >= self.recursion_limit {
+            return Err(runtime_error("routine recursion limit exceeded"));
+        }
+
+        let object = self.target_value(&target, caller)?;
+        let Value::Object {
+            class_name: actual_class,
+            ..
+        } = object.clone()
+        else {
+            return Err(runtime_error("method receiver must be an object"));
+        };
+        Ok(ResolvedMethodTarget {
+            target,
+            method,
+            actual_class,
+            object,
+        })
+    }
+
+    fn apply_method_arguments(
+        &mut self,
+        caller: &mut HashMap<String, Value>,
+        routine: &Routine,
+        args: &[Expr],
+    ) -> Result<AppliedMethodArguments, RuntimeError> {
+        let mut evaluated_args = Vec::with_capacity(args.len());
+        let mut reference_bindings = Vec::new();
+        for (parameter, argument) in routine.parameters.iter().zip(args) {
+            let (value, reference_target) = if parameter.by_reference {
+                let argument_target = expression_target(argument)?;
+                let argument_target = self.freeze_target(caller, argument_target)?;
+                let argument_target = self
+                    .aliased_target(&argument_target)
+                    .unwrap_or(argument_target);
+                if target_root_name(&argument_target)
+                    .is_some_and(|root| self.is_constant_name(root))
+                {
+                    return Err(runtime_error("BYREF argument cannot refer to a constant"));
+                }
+                let value = self.target_value(&argument_target, caller)?;
+                (value, Some(argument_target))
+            } else {
+                (self.evaluate(caller, argument)?, None)
+            };
+            if !value_matches_type(&value, &parameter.type_name, &self.program.types) {
+                return Err(runtime_error(format!(
+                    "argument '{}' does not match {}",
+                    parameter.name, parameter.type_name
+                )));
+            }
+            if let Some(target) = reference_target {
+                reference_bindings.push((normalize(&parameter.name), target));
+            }
+            evaluated_args.push(value);
+        }
+        Ok(AppliedMethodArguments {
+            evaluated_args,
+            reference_bindings,
+        })
     }
 
     pub(super) fn method_from_class(
