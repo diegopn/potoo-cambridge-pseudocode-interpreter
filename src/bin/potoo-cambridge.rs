@@ -177,7 +177,7 @@ fn run() -> Result<(), String> {
         state: seed,
         files: HashMap::new(),
     })
-    .run(&program)
+    .run_owned(program)
     .map_err(|error| error.to_string())?;
     Ok(())
 }

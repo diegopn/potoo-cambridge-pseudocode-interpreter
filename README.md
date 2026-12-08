@@ -150,7 +150,7 @@ Cargo installs the command in its configured binary directory, usually `~/.cargo
 
 ## Use as a Rust library
 
-Choose an edition, call `parse(source, edition)`, then `check(&program)` and `Interpreter::new(host).run(&program)`. Implement `Host` to supply input, output, and random values. Override `Host::input_value` when the host needs to provide an array, record, set, object, or pointer value.
+Choose an edition, call `parse(source, edition)`, then `check(&program)` and `Interpreter::new(host).run(&program)`. Use `run_owned(program)` for one-shot execution to move the initial variable state into the result. Use `run(&program)` when you need to keep the parsed program for another run. Implement `Host` to supply input, output, and random values. Override `Host::input_value` when the host needs to provide an array, record, set, object, or pointer value.
 
 ## License
 
