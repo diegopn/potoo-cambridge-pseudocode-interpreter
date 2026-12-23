@@ -22,6 +22,11 @@ use operations::{
 };
 
 pub trait Host {
+    /// Poll for cancellation during normal and debug execution.
+    /// Blocking host operations must support cancellation independently.
+    fn should_stop(&mut self) -> bool {
+        false
+    }
     fn input(&mut self) -> Result<String, String>;
     /// Returns a value compatible with `expected`. Hosts may override this to
     /// collect arrays, records, sets, objects, or pointers as typed values.

@@ -261,3 +261,82 @@ fn stepping_revisits_loop_headers() {
         [2, 3, 4, 3, 4, 3, 6]
     );
 }
+
+#[test]
+fn host_cancellation_stops_normal_execution_and_resumed_debugging() {
+    struct StopHost {
+        stopped: bool,
+        output: Vec<String>,
+    }
+    impl Host for StopHost {
+        fn input(&mut self) -> Result<String, String> {
+            unreachable!()
+        }
+        fn output(&mut self, text: &str) -> Result<(), String> {
+            self.output.push(text.into());
+            Ok(())
+        }
+        fn random(&mut self, _: f64) -> Result<f64, String> {
+            Ok(0.0)
+        }
+        fn should_stop(&mut self) -> bool {
+            self.stopped
+        }
+    }
+    let program = program("OUTPUT 1");
+    let mut interpreter = Interpreter::new(StopHost {
+        stopped: true,
+        output: vec![],
+    });
+    assert!(interpreter.run(&program).is_err());
+    assert!(interpreter.host().output.is_empty());
+
+    struct Resume;
+    impl Debugger for Resume {
+        fn before_statement(&mut self, _: &DebugEvent) -> DebugAction {
+            DebugAction::Step
+        }
+        fn should_stop(&mut self) -> bool {
+            false
+        }
+    }
+    struct PauseHost {
+        polls: usize,
+    }
+    impl Host for PauseHost {
+        fn input(&mut self) -> Result<String, String> {
+            unreachable!()
+        }
+        fn output(&mut self, _: &str) -> Result<(), String> {
+            panic!("pending output executed")
+        }
+        fn random(&mut self, _: f64) -> Result<f64, String> {
+            Ok(0.0)
+        }
+        fn should_stop(&mut self) -> bool {
+            self.polls += 1;
+            self.polls >= 2
+        }
+    }
+    let mut interpreter = Interpreter::new(PauseHost { polls: 0 });
+    assert!(interpreter.run_debug(&program, &mut Resume).is_err());
+}
+
+#[test]
+fn debug_pointer_targets_include_fields_and_frozen_indices() {
+    let program = program(
+        "TYPE Ptr = ^INTEGER\nTYPE Pair\n DECLARE first : INTEGER\nENDTYPE\nDECLARE p : Ptr\nDECLARE item : Pair\nDECLARE cells : ARRAY[1:3] OF INTEGER\nDECLARE i : INTEGER\ni <- 2\np <- ^cells[i]\ni <- 3\np <- ^item.first\nOUTPUT 1",
+    );
+    let mut steps = Steps::default();
+    let mut interpreter = Interpreter::new(Capture::default());
+    interpreter.run_debug(&program, &mut steps).unwrap();
+    let targets: Vec<_> = steps
+        .events
+        .iter()
+        .flat_map(|event| &event.values)
+        .filter(|(name, _)| name == "p")
+        .filter_map(|(_, value)| value.pointer_target.as_deref())
+        .collect();
+    assert!(targets.contains(&"cells[2]"), "{targets:?}");
+    assert!(targets.contains(&"item.first"), "{targets:?}");
+}

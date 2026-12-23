@@ -8,8 +8,8 @@ pub enum DebugAction {
     Stop,
 }
 
-/// Read-only display data. Pointer targets are names of currently visible
-/// variables, when the interpreter can validate the target.
+/// Read-only display data. Pointer targets identify visible variables, fields
+/// or indexed elements when the interpreter can validate the target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebugValue {
     pub display: String,
@@ -37,10 +37,11 @@ pub trait Debugger {
 
 impl<H: Host> Runtime<'_, H> {
     pub(super) fn debug_poll(&mut self) -> Result<(), RuntimeError> {
-        if self
-            .debugger
-            .as_deref_mut()
-            .is_some_and(|debugger| debugger.should_stop())
+        if self.host.should_stop()
+            || self
+                .debugger
+                .as_deref_mut()
+                .is_some_and(|debugger| debugger.should_stop())
         {
             return Err(runtime_error("execution stopped"));
         }
@@ -111,15 +112,11 @@ impl<H: Host> Runtime<'_, H> {
                 } = &value
                 {
                     self.pointers.get(address).cloned().and_then(|target| {
-                        targets
-                            .iter()
-                            .find(|(_, visible)| visible == &target)
-                            .and_then(|(name, _)| {
-                                self.target_value(&target, variables)
-                                    .ok()
-                                    .filter(|value| value_type_signature(value) == *target_type)
-                                    .map(|_| name.clone())
-                            })
+                        let name = self.debug_target_name(&target, &targets, variables)?;
+                        self.target_value(&target, variables)
+                            .ok()
+                            .filter(|value| value_type_signature(value) == *target_type)
+                            .map(|_| name)
                     })
                 } else {
                     None
@@ -153,7 +150,62 @@ impl<H: Host> Runtime<'_, H> {
                 });
             }
         }
-        Ok(())
+        self.debug_poll()
+    }
+
+    fn debug_target_name(
+        &mut self,
+        target: &Target,
+        visible: &[(String, Target)],
+        variables: &mut HashMap<String, Value>,
+    ) -> Option<String> {
+        if let Some((name, _)) = visible.iter().find(|(_, root)| root == target) {
+            return Some(name.clone());
+        }
+        let indices = |indices: &[Expr]| -> Option<String> {
+            let values = indices
+                .iter()
+                .map(|index| match index {
+                    Expr::Integer(n) => Some(n.to_string()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!("[{}]", values.join(", ")))
+        };
+        match target {
+            Target::Index(name, index) => {
+                let root = Target::Variable(name.clone());
+                Some(format!(
+                    "{}{}",
+                    self.debug_target_name(&root, visible, variables)?,
+                    indices(index)?
+                ))
+            }
+            Target::NestedIndex(base, index) => Some(format!(
+                "{}{}",
+                self.debug_target_name(base, visible, variables)?,
+                indices(index)?
+            )),
+            Target::Field(base, field) => {
+                let name = self.debug_target_name(base, visible, variables)?;
+                if let Value::Object { class_name, .. } = self.target_value(base, variables).ok()? {
+                    let definition = self
+                        .program
+                        .classes
+                        .get(&class_name)?
+                        .fields
+                        .iter()
+                        .find(|item| item.name == *field)?;
+                    if definition.visibility == Visibility::Private
+                        && self.debug_owner.as_deref() != Some(definition.owner.as_str())
+                    {
+                        return None;
+                    }
+                }
+                Some(format!("{name}.{field}"))
+            }
+            _ => None,
+        }
     }
 
     fn debug_display(&self, value: &Value) -> String {
