@@ -61,7 +61,7 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
 }
 
 fn contains_return(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| match stmt {
+    body.iter().any(|stmt| match stmt.inner() {
         Stmt::Return(_) => true,
         Stmt::If(_, a, b) => contains_return(a) || contains_return(b),
         Stmt::Case(_, arms) => arms.iter().any(|arm| contains_return(&arm.body)),
@@ -73,7 +73,7 @@ fn contains_return(body: &[Stmt]) -> bool {
 pub(super) fn declared_local_initializers(body: &[Stmt]) -> Vec<(String, Value)> {
     fn visit(body: &[Stmt], output: &mut Vec<(String, Value)>) {
         for statement in body {
-            match statement {
+            match statement.inner() {
                 Stmt::Declare(name, value) => output.push((normalize(name), value.clone())),
                 Stmt::If(_, yes, no) => {
                     visit(yes, output);
@@ -99,7 +99,7 @@ pub(super) fn declared_local_initializers(body: &[Stmt]) -> Vec<(String, Value)>
 pub(super) fn declared_local_constants(body: &[Stmt]) -> Vec<(String, Value)> {
     fn visit(body: &[Stmt], output: &mut Vec<(String, Value)>) {
         for statement in body {
-            match statement {
+            match statement.inner() {
                 Stmt::Constant(name, value) => output.push((normalize(name), value.clone())),
                 Stmt::If(_, yes, no) => {
                     visit(yes, output);

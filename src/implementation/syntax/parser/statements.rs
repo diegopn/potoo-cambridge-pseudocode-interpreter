@@ -12,7 +12,7 @@ impl Parser<'_> {
             let upper = source.to_ascii_uppercase();
             if upper.starts_with("DECLARE ") {
                 let (name, value) = parse_declaration(&source[8..], line, &self.types)?;
-                body.push(Stmt::Declare(name, value));
+                body.push(Stmt::Declare(name, value).located(line));
             } else if upper.starts_with("CONSTANT ") {
                 if self.routine_body_depth == 0 {
                     return Err(diag(
@@ -23,7 +23,7 @@ impl Parser<'_> {
                 }
                 body.push(
                     parse_constant_declaration(&source[9..], line)
-                        .map(|(name, value)| Stmt::Constant(name, value))?,
+                        .map(|(name, value)| Stmt::Constant(name, value).located(line))?,
                 );
             } else {
                 body.push(self.statement(line, &source)?);
@@ -33,6 +33,11 @@ impl Parser<'_> {
     }
 
     pub(super) fn statement(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
+        self.statement_inner(line, source)
+            .map(|statement| statement.located(line))
+    }
+
+    fn statement_inner(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
         if starts_with_ascii_case(source, "IF ") {
             return self.if_statement(line, source);
         }

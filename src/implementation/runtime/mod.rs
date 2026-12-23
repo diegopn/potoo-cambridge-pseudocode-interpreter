@@ -1,8 +1,10 @@
+pub use debugging::{DebugAction, DebugEvent, DebugValue, Debugger};
 use std::collections::HashMap;
 use std::fmt;
 
 mod builtins;
 mod calls;
+mod debugging;
 mod expressions;
 mod files;
 mod operations;
@@ -144,6 +146,7 @@ pub struct Interpreter<H: Host> {
     host: H,
     step_limit: usize,
     recursion_limit: usize,
+    last_error_line: Option<usize>,
 }
 impl<H: Host> Interpreter<H> {
     pub fn new(host: H) -> Self {
@@ -151,6 +154,7 @@ impl<H: Host> Interpreter<H> {
             host,
             step_limit: 5_000_000,
             recursion_limit: 512,
+            last_error_line: None,
         }
     }
     pub fn with_step_limit(mut self, limit: usize) -> Self {
@@ -167,21 +171,38 @@ impl<H: Host> Interpreter<H> {
     pub fn host_mut(&mut self) -> &mut H {
         &mut self.host
     }
+    /// Original source line of the most recent runtime failure, when available.
+    /// Cleared at the beginning of each run.
+    pub fn last_error_line(&self) -> Option<usize> {
+        self.last_error_line
+    }
     pub fn run(&mut self, program: &Program) -> Result<Execution, RuntimeError> {
-        self.run_with_variables(program, program.variables.clone())
+        self.run_with_variables(program, program.variables.clone(), None)
     }
 
     /// Runs a program once, moving its initial variables into the execution state.
     pub fn run_owned(&mut self, mut program: Program) -> Result<Execution, RuntimeError> {
         let variables = std::mem::take(&mut program.variables);
-        self.run_with_variables(&program, variables)
+        self.run_with_variables(&program, variables, None)
     }
 
-    fn run_with_variables(
+    /// Runs with cooperative debugging. The debugger initially receives the first
+    /// statement, then receives steps or requested breakpoints.
+    pub fn run_debug(
         &mut self,
         program: &Program,
-        mut variables: HashMap<String, Value>,
+        debugger: &mut dyn Debugger,
     ) -> Result<Execution, RuntimeError> {
+        self.run_with_variables(program, program.variables.clone(), Some(debugger))
+    }
+
+    fn run_with_variables<'a>(
+        &'a mut self,
+        program: &'a Program,
+        mut variables: HashMap<String, Value>,
+        debugger: Option<&'a mut dyn Debugger>,
+    ) -> Result<Execution, RuntimeError> {
+        self.last_error_line = None;
         let mut runtime = Runtime {
             program,
             host: &mut self.host,
@@ -197,10 +218,16 @@ impl<H: Host> Interpreter<H> {
             open_files: HashMap::new(),
             current_class: None,
             current_self: None,
+            debugger,
+            debug_step: true,
+            debug_names: None,
+            debug_owner: None,
+            error_line: None,
         };
         let outcome = runtime.execute_block(&mut variables, &program.body);
         let executed_statements = runtime.steps;
         let cleanup = runtime.close_open_files();
+        self.last_error_line = runtime.error_line;
         match outcome {
             Err(error) => Err(error),
             Ok(Flow::Next) => {
@@ -236,6 +263,11 @@ struct Runtime<'a, H: Host> {
     open_files: HashMap<String, FileMode>,
     current_class: Option<String>,
     current_self: Option<String>,
+    debugger: Option<&'a mut dyn Debugger>,
+    debug_step: bool,
+    debug_names: Option<Vec<String>>,
+    debug_owner: Option<String>,
+    error_line: Option<usize>,
 }
 
 pub(super) fn expression_target(expression: &Expr) -> Result<Target, RuntimeError> {

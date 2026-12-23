@@ -152,6 +152,32 @@ Cargo installs the command in its configured binary directory, usually `~/.cargo
 
 Choose an edition, call `parse(source, edition)`, then `check(&program)` and `Interpreter::new(host).run(&program)`. Use `run_owned(program)` for one-shot execution to move the initial variable state into the result. Use `run(&program)` when you need to keep the parsed program for another run. Implement `Host` to supply input, output, and random values. Override `Host::input_value` when the host needs to provide an array, record, set, object, or pointer value.
 
+## Cooperative debugging
+
+Call `Interpreter::run_debug(&program, &mut debugger)` with an implementation of
+`Debugger`. The first executable statement produces a `DebugEvent` before
+execution. Return `DebugAction::Step` to receive the next statement, including
+revisited loop headers. Return `Continue` to run until `is_breakpoint` selects
+a source line, or `Stop` to end execution. `should_stop` is polled at statement
+and loop boundaries, including loops without I/O. Blocking host operations
+require cancellation support in the host itself.
+
+Events contain the original one-based line, call depth, and read-only display
+values for the current scope. Private fields are filtered according to the
+current method owner. A pointer's `pointer_target` contains a visible variable
+name only when its target is still valid and can be matched to that variable.
+Other targets, null pointers, and expired references have no target name.
+Snapshots contain no pointer addresses. Runtime errors include an optional
+original source line through `Interpreter::last_error_line()` after a failed run. The existing execution limits
+apply to both entry points.
+
+An embedding editor can replace source instrumentation with a debugger
+implementation that waits for the user's action in `before_statement`, checks
+its cancellation flag in `should_stop`, and maps breakpoints to original line
+numbers. Run the interpreter on a worker thread when waiting for user input.
+Keep the editor's execution session identity and discard late events after
+editing or stopping the source document.
+
 ## License
 
 This project is licensed under [GPL-3.0-or-later](LICENSE).

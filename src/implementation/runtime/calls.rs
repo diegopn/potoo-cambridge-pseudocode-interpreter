@@ -146,6 +146,33 @@ impl<H: Host> Runtime<'_, H> {
             references.insert(local.clone(), Target::Variable(hidden));
         }
 
+        let previous_debug_names = if self.debugger.is_some() {
+            let mut names = parameter_names.clone();
+            names.extend(locals.iter().cloned());
+            names.extend(local_constants.keys().cloned());
+            if let Some(class) = self.program.classes.get(&actual_class) {
+                names.extend(
+                    class
+                        .fields
+                        .iter()
+                        .filter(|field| {
+                            visible_owner_classes.contains(&field.owner)
+                                && (field.visibility == Visibility::Public
+                                    || field.owner == method.owner)
+                                && !shadowed.contains(&field.name)
+                        })
+                        .map(|field| field.name.clone()),
+                );
+            }
+            self.debug_names.replace(names)
+        } else {
+            None
+        };
+        let previous_debug_owner = if self.debugger.is_some() {
+            self.debug_owner.replace(method.owner.clone())
+        } else {
+            None
+        };
         let previous_references = std::mem::replace(&mut self.references, references);
         let previous_class = self.current_class.replace(method.owner.clone());
         let previous_self = self.current_self.replace(self_storage.clone());
@@ -153,6 +180,10 @@ impl<H: Host> Runtime<'_, H> {
         self.recursion_depth += 1;
         let outcome = self.execute_block(&mut frame, &routine.body);
         self.recursion_depth -= 1;
+        if self.debugger.is_some() {
+            self.debug_names = previous_debug_names;
+            self.debug_owner = previous_debug_owner;
+        }
         self.local_constants.pop();
         self.references = previous_references;
         self.current_class = previous_class;
@@ -459,11 +490,28 @@ impl<H: Host> Runtime<'_, H> {
             frame_scoped_storage.push(hidden.clone());
             references.insert(local.clone(), Target::Variable(hidden));
         }
+        let previous_debug_names = if self.debugger.is_some() {
+            let mut names = parameter_names.clone();
+            names.extend(locals.iter().cloned());
+            names.extend(local_constants.keys().cloned());
+            self.debug_names.replace(names)
+        } else {
+            None
+        };
+        let previous_debug_owner = if self.debugger.is_some() {
+            self.debug_owner.take()
+        } else {
+            None
+        };
         let previous_references = std::mem::replace(&mut self.references, references);
         self.local_constants.push(local_constants);
         self.recursion_depth += 1;
         let outcome = self.execute_block(&mut frame, &routine.body);
         self.recursion_depth -= 1;
+        if self.debugger.is_some() {
+            self.debug_names = previous_debug_names;
+            self.debug_owner = previous_debug_owner;
+        }
         self.local_constants.pop();
         self.references = previous_references;
         self.pointers.retain(|_, target| {
