@@ -9,29 +9,37 @@ impl Parser<'_> {
         let declaration = header[6..].trim();
         let upper = declaration.to_ascii_uppercase();
         let inherits_at = upper.find(" INHERITS ");
-        let (name, parent) = if let Some(position) = inherits_at {
+        let (name, parent_source) = if let Some(position) = inherits_at {
             (
                 declaration[..position].trim(),
-                Some(normalize(declaration[position + 10..].trim())),
+                Some(declaration[position + 10..].trim()),
             )
         } else {
             (declaration, None)
         };
+        let parent = parent_source.map(normalize);
         if !valid_identifier(name) {
-            return Err(diag(line, 7, "invalid class name"));
+            return Err(self.error_at(line, name, "invalid class name"));
         }
         let class_name = normalize(name);
         if self.classes.contains_key(&class_name) || self.types.contains_key(&class_name) {
-            return Err(diag(line, 7, format!("type `{name}` is already defined")));
+            return Err(self.error_at(line, name, format!("type `{name}` is already defined")));
         }
-        let mut fields = if let Some(parent_name) = &parent {
-            self.classes
-                .get(parent_name)
-                .map(|class| class.fields.clone())
-                .ok_or_else(|| diag(line, 7, format!("unknown parent class `{parent_name}`")))?
-        } else {
-            Vec::new()
-        };
+        let mut fields =
+            if let Some((parent_name, parent_source)) = parent.as_ref().zip(parent_source) {
+                self.classes
+                    .get(parent_name)
+                    .map(|class| class.fields.clone())
+                    .ok_or_else(|| {
+                        self.error_at(
+                            line,
+                            parent_source,
+                            format!("unknown parent class `{parent_name}`"),
+                        )
+                    })?
+            } else {
+                Vec::new()
+            };
         let mut methods = HashMap::new();
         self.at += 1;
         while self.at < self.lines.len() {
@@ -69,9 +77,9 @@ impl Parser<'_> {
                 let routine = self.routine(member_line, member)?;
                 let key = normalize(&routine.name);
                 if methods.contains_key(&key) {
-                    return Err(diag(
+                    return Err(self.error_at(
                         member_line,
-                        1,
+                        member,
                         format!("method `{}` is already defined in `{name}`", routine.name),
                     ));
                 }
@@ -88,11 +96,20 @@ impl Parser<'_> {
 
             self.at += 1;
             let field_source = member.strip_prefix("DECLARE ").unwrap_or(member).trim();
-            let (field_name, value) = parse_declaration(field_source, member_line, &self.types)?;
+            let (field_name, value) = parse_declaration(
+                field_source,
+                member_line,
+                &self.types,
+                self.raw_line(member_line),
+            )?;
             if fields.iter().any(|field| field.name == field_name) {
-                return Err(diag(
+                return Err(self.error_at(
                     member_line,
-                    1,
+                    field_source
+                        .split(':')
+                        .next()
+                        .unwrap_or(field_source)
+                        .trim(),
                     format!("field `{field_name}` is already declared in `{name}` or its parent"),
                 ));
             }
@@ -103,6 +120,6 @@ impl Parser<'_> {
                 value,
             });
         }
-        Err(diag(line, 1, "class is missing ENDCLASS"))
+        Err(self.error_at(line, header, "class is missing ENDCLASS"))
     }
 }

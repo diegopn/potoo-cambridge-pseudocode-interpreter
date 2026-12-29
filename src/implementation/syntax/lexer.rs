@@ -128,7 +128,7 @@ pub(super) fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
                 }
                 None => source[content_start..at - quote.len_utf8()].to_owned(),
             };
-            if quote == '\'' {
+            if quote == '\'' || quote == 'ꞌ' {
                 let mut chars = value.chars();
                 let Some(character) = chars.next() else {
                     return Err(diag(line, token_column, "empty character literal"));

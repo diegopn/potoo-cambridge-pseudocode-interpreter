@@ -116,4 +116,18 @@ fn parsing_and_runtime_avoid_repeated_source_and_identifier_allocations() {
         allocated < 1_000_000,
         "moving the initial array into execution allocated {allocated} bytes"
     );
+
+    let source = "DECLARE cells : ARRAY[1:100000] OF INTEGER\nDECLARE i : INTEGER\nDECLARE total : INTEGER\nFOR i <- 1 TO 300\n total <- total + cells[1]\n cells[1] <- total\nNEXT i";
+    let program = parse(source, Edition::Cambridge2026).expect("indexed loop should parse");
+    check(&program).expect("indexed loop should pass semantic checks");
+    ALLOCATED_BYTES.store(0, Ordering::Relaxed);
+    let execution = Interpreter::new(QuietHost)
+        .run_owned(program)
+        .expect("indexed loop should run");
+    let allocated = ALLOCATED_BYTES.load(Ordering::Relaxed);
+    assert_eq!(execution.variables.get("total"), Some(&Value::Integer(0)));
+    assert!(
+        allocated < 2_000_000,
+        "indexed access allocated {allocated} bytes"
+    );
 }

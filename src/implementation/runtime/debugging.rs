@@ -79,12 +79,9 @@ impl<H: Host> Runtime<'_, H> {
                 .debug_names
                 .as_ref()
                 .is_some_and(|names| names.contains(&name));
-            let target = if local {
-                self.aliased_target(&Target::Variable(name.clone()))
-                    .unwrap_or_else(|| Target::Variable(name.clone()))
-            } else {
-                Target::Variable(name.clone())
-            };
+            let target = self
+                .freeze_target(variables, Target::Variable(name.clone()))
+                .unwrap_or_else(|_| Target::Storage(name.clone()));
             let value = if local {
                 self.local_constants
                     .last()
@@ -173,8 +170,8 @@ impl<H: Host> Runtime<'_, H> {
             Some(format!("[{}]", values.join(", ")))
         };
         match target {
-            Target::Index(name, index) => {
-                let root = Target::Variable(name.clone());
+            Target::Index(name, index) | Target::StorageIndex(name, index) => {
+                let root = Target::Storage(name.clone());
                 Some(format!(
                     "{}{}",
                     self.debug_target_name(&root, visible, variables)?,

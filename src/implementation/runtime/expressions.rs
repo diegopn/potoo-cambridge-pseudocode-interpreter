@@ -8,6 +8,7 @@ impl<H: Host> Runtime<'_, H> {
         variables: &mut HashMap<String, Value>,
         expression: &Expr,
     ) -> Result<Value, RuntimeError> {
+        self.check_execution_stack()?;
         match expression {
             Expr::Integer(n) => Ok(Value::Integer(*n)),
             Expr::Real(n) => Ok(Value::Real(*n)),

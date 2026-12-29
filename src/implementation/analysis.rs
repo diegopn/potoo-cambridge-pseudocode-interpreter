@@ -11,6 +11,28 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
             .flat_map(|class| class.methods.values().map(|method| &method.routine)),
     );
     for routine in routines {
+        for (type_name, description) in routine
+            .parameters
+            .iter()
+            .map(|parameter| (&parameter.type_name, "parameter"))
+            .chain(
+                routine
+                    .return_type
+                    .iter()
+                    .map(|type_name| (type_name, "return")),
+            )
+        {
+            if super::syntax::default_value(type_name, &program.types).is_none() {
+                return Err(vec![diag(
+                    routine.line,
+                    1,
+                    format!(
+                        "unknown {description} type `{type_name}` in routine `{}`",
+                        routine.name
+                    ),
+                )]);
+            }
+        }
         let mut declared = Vec::new();
         for parameter in &routine.parameters {
             let name = normalize(&parameter.name);

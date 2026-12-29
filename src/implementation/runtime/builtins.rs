@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use super::super::model::{Expr, Value};
 use super::super::normalize;
-use super::operations::{as_integer, as_number};
+use super::operations::as_integer;
 use super::{Host, Runtime, RuntimeError, runtime_error};
 
 pub(super) fn builtin<H: Host>(
@@ -114,13 +114,18 @@ pub(super) fn builtin<H: Host>(
             if values.len() != 1 {
                 return Err(runtime_error("INT expects one argument"));
             }
-            Some(Value::Integer(as_number(values[0].clone())?.trunc() as i64))
+            let result = match values[0] {
+                Value::Integer(n) => n,
+                Value::Real(n) => n.trunc() as i64,
+                _ => return Err(runtime_error("INT expects a numeric argument")),
+            };
+            Some(Value::Integer(result))
         }
         "rand" => {
             if values.len() != 1 {
                 return Err(runtime_error("RAND expects one argument"));
             }
-            let upper = as_number(values[0].clone())?;
+            let upper = as_integer(values[0].clone())? as f64;
             if upper <= 0.0 || !upper.is_finite() {
                 return Err(runtime_error(
                     "RAND upper limit must be positive and finite",

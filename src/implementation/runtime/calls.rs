@@ -83,10 +83,7 @@ impl<H: Host> Runtime<'_, H> {
         let self_storage = format!("\0cambridge_self_{}", self.reference_sequence);
         frame.insert(self_storage.clone(), object);
         let mut frame_scoped_storage = vec![self_storage.clone()];
-        let mut references = self.references.clone();
-        for name in parameter_names.iter().chain(locals.iter()) {
-            references.remove(name);
-        }
+        let mut references = HashMap::new();
         let shadowed = parameter_names
             .iter()
             .chain(locals.iter())
@@ -208,7 +205,9 @@ impl<H: Host> Runtime<'_, H> {
             (Some(type_name), Flow::Return(Some(value)))
                 if value_matches_type(&value, &type_name, &self.program.types) =>
             {
-                Ok(Some(value))
+                let expected = super::super::syntax::default_value(&type_name, &self.program.types)
+                    .ok_or_else(|| runtime_error(format!("unknown return type {type_name}")))?;
+                Ok(Some(assign_target_type(&expected, value)?))
             }
             (Some(type_name), Flow::Return(Some(_))) => Err(runtime_error(format!(
                 "return value does not match {type_name}"
@@ -257,9 +256,7 @@ impl<H: Host> Runtime<'_, H> {
                 argument_count
             )));
         }
-        if self.recursion_depth >= self.recursion_limit {
-            return Err(runtime_error("routine recursion limit exceeded"));
-        }
+        self.check_recursion_limit()?;
 
         let object = self.target_value(&target, caller)?;
         let Value::Object {
@@ -411,9 +408,7 @@ impl<H: Host> Runtime<'_, H> {
                 args.len()
             )));
         }
-        if self.recursion_depth >= self.recursion_limit {
-            return Err(runtime_error("routine recursion limit exceeded"));
-        }
+        self.check_recursion_limit()?;
         let mut evaluated_args = Vec::with_capacity(args.len());
         let mut reference_bindings = Vec::new();
         for (parameter, argument) in routine.parameters.iter().zip(args) {
@@ -454,13 +449,7 @@ impl<H: Host> Runtime<'_, H> {
             .iter()
             .map(|parameter| normalize(&parameter.name))
             .collect();
-        let mut references = self.references.clone();
-        for parameter in &parameter_names {
-            references.remove(parameter);
-        }
-        for local in &locals {
-            references.remove(local);
-        }
+        let mut references = HashMap::new();
         let mut frame_scoped_storage = Vec::new();
         for (parameter, value) in routine.parameters.iter().zip(evaluated_args) {
             let name = normalize(&parameter.name);
@@ -505,9 +494,13 @@ impl<H: Host> Runtime<'_, H> {
         };
         let previous_references = std::mem::replace(&mut self.references, references);
         self.local_constants.push(local_constants);
+        let previous_class = self.current_class.take();
+        let previous_self = self.current_self.take();
         self.recursion_depth += 1;
         let outcome = self.execute_block(&mut frame, &routine.body);
         self.recursion_depth -= 1;
+        self.current_class = previous_class;
+        self.current_self = previous_self;
         if self.debugger.is_some() {
             self.debug_names = previous_debug_names;
             self.debug_owner = previous_debug_owner;
@@ -528,7 +521,9 @@ impl<H: Host> Runtime<'_, H> {
             (Some(ty), Flow::Return(Some(value)))
                 if value_matches_type(&value, &ty, &self.program.types) =>
             {
-                Ok(Some(value))
+                let expected = super::super::syntax::default_value(&ty, &self.program.types)
+                    .ok_or_else(|| runtime_error(format!("unknown return type {ty}")))?;
+                Ok(Some(assign_target_type(&expected, value)?))
             }
             (Some(ty), Flow::Return(Some(_))) => {
                 Err(runtime_error(format!("return value does not match {ty}")))

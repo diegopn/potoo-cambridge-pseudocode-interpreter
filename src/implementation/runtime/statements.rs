@@ -6,6 +6,7 @@ impl<H: Host> Runtime<'_, H> {
         variables: &mut HashMap<String, Value>,
         body: &[Stmt],
     ) -> Result<Flow, RuntimeError> {
+        self.check_execution_stack()?;
         for statement in body {
             let (line, statement) = match statement {
                 Stmt::Located(line, inner) => (*line, inner.as_ref()),
@@ -69,10 +70,11 @@ impl<H: Host> Runtime<'_, H> {
                         "constant `{name}` cannot be changed"
                     )));
                 }
-                let current = self.target_value(target, variables)?;
+                let target = self.freeze_target(variables, target.clone())?;
+                let current = self.target_value(&target, variables)?;
                 let value = self.host.input_value(&current).map_err(runtime_error)?;
                 let value = assign_target_type(&current, value)?;
-                self.assign_target(target, value, variables)?;
+                self.assign_target(&target, value, variables)?;
             }
             Stmt::Output(expressions) => {
                 let mut text = String::new();
@@ -134,7 +136,8 @@ impl<H: Host> Runtime<'_, H> {
             Stmt::ReadFile(path, target) => {
                 let path = self.file_path(variables, path)?;
                 self.require_file_mode(&path, &[FileMode::Read])?;
-                if !matches!(self.target_value(target, variables)?, Value::String(_)) {
+                let target = self.freeze_target(variables, target.clone())?;
+                if !matches!(self.target_value(&target, variables)?, Value::String(_)) {
                     return Err(runtime_error("READFILE destination must be a STRING"));
                 }
                 let line = self
@@ -142,7 +145,7 @@ impl<H: Host> Runtime<'_, H> {
                     .read_file_line(&path)
                     .map_err(runtime_error)?
                     .ok_or_else(|| runtime_error("READFILE reached the end of file"))?;
-                self.assign_target(target, Value::String(line), variables)?;
+                self.assign_target(&target, Value::String(line), variables)?;
             }
             Stmt::WriteFile(path, data) => {
                 let path = self.file_path(variables, path)?;
@@ -176,11 +179,12 @@ impl<H: Host> Runtime<'_, H> {
             Stmt::GetRecord(path, target) => {
                 let path = self.file_path(variables, path)?;
                 self.require_file_mode(&path, &[FileMode::Random])?;
-                if !matches!(self.target_value(target, variables)?, Value::Record { .. }) {
+                let target = self.freeze_target(variables, target.clone())?;
+                if !matches!(self.target_value(&target, variables)?, Value::Record { .. }) {
                     return Err(runtime_error("GETRECORD destination must be a record"));
                 }
                 let record = self.host.read_record(&path).map_err(runtime_error)?;
-                self.assign_target(target, record, variables)?;
+                self.assign_target(&target, record, variables)?;
             }
             Stmt::PutRecord(path, expression) => {
                 let path = self.file_path(variables, path)?;
@@ -247,10 +251,15 @@ impl<H: Host> Runtime<'_, H> {
             }
             Stmt::For(name, start, end, step, body) => {
                 let key = normalize(name);
-                if !variables.contains_key(&key) {
-                    return Err(runtime_error(format!("undeclared FOR counter `{name}`")));
+                if self.is_constant_name(&key) {
+                    return Err(runtime_error(format!(
+                        "constant `{name}` cannot be changed"
+                    )));
                 }
-                let target = Target::Variable(key);
+                let target = self.freeze_target(variables, Target::Variable(key))?;
+                if !matches!(self.target_value(&target, variables)?, Value::Integer(_)) {
+                    return Err(runtime_error("FOR counter must be an INTEGER"));
+                }
                 let mut value = as_integer(self.evaluate(variables, start)?)?;
                 let end = as_integer(self.evaluate(variables, end)?)?;
                 let step = as_integer(self.evaluate(variables, step)?)?;

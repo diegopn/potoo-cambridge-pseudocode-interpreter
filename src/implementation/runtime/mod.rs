@@ -8,6 +8,7 @@ mod debugging;
 mod expressions;
 mod files;
 mod operations;
+mod stack;
 mod statements;
 mod targets;
 
@@ -158,7 +159,7 @@ impl<H: Host> Interpreter<H> {
         Self {
             host,
             step_limit: 5_000_000,
-            recursion_limit: 512,
+            recursion_limit: 32,
             last_error_line: None,
         }
     }
@@ -215,6 +216,7 @@ impl<H: Host> Interpreter<H> {
             step_limit: self.step_limit,
             recursion_depth: 0,
             recursion_limit: self.recursion_limit,
+            stack_bounds: stack::current_stack_bounds(),
             references: HashMap::new(),
             local_constants: Vec::new(),
             reference_sequence: 0,
@@ -260,6 +262,7 @@ struct Runtime<'a, H: Host> {
     step_limit: usize,
     recursion_depth: usize,
     recursion_limit: usize,
+    stack_bounds: Option<stack::Bounds>,
     references: HashMap<String, Target>,
     local_constants: Vec<HashMap<String, Value>>,
     reference_sequence: u64,
@@ -298,7 +301,10 @@ pub(super) fn expression_target(expression: &Expr) -> Result<Target, RuntimeErro
 
 fn target_root_name(target: &Target) -> Option<&str> {
     match target {
-        Target::Variable(name) | Target::Index(name, _) => Some(name),
+        Target::Variable(name)
+        | Target::Index(name, _)
+        | Target::Storage(name)
+        | Target::StorageIndex(name, _) => Some(name),
         Target::Field(base, _) | Target::NestedIndex(base, _) => target_root_name(base),
         Target::Dereference(_) => None,
     }
@@ -336,5 +342,30 @@ fn array_offset<H: Host>(
 fn runtime_error(message: impl ToString) -> RuntimeError {
     RuntimeError {
         message: message.to_string(),
+    }
+}
+
+impl<H: Host> Runtime<'_, H> {
+    fn check_recursion_limit(&self) -> Result<(), RuntimeError> {
+        if self.recursion_depth >= self.recursion_limit {
+            return Err(runtime_error("routine recursion limit exceeded"));
+        }
+        if !stack::has_space(self.stack_bounds) {
+            return Err(runtime_error(
+                "routine recursion limit exceeded (thread stack capacity)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_execution_stack(&self) -> Result<(), RuntimeError> {
+        if self.stack_bounds.is_some() && !stack::has_space(self.stack_bounds) {
+            return Err(runtime_error(if self.recursion_depth == 0 {
+                "execution stack limit exceeded"
+            } else {
+                "routine recursion limit exceeded (thread stack capacity)"
+            }));
+        }
+        Ok(())
     }
 }

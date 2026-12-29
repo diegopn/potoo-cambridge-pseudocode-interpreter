@@ -261,6 +261,9 @@ pub(super) struct CaseArm {
 pub(super) enum Target {
     Variable(String),
     Index(String, Vec<Expr>),
+    // Frozen storage bypasses name lookup in subsequent call frames.
+    Storage(String),
+    StorageIndex(String, Vec<Expr>),
     Field(Box<Target>, String),
     NestedIndex(Box<Target>, Vec<Expr>),
     Dereference(Box<Expr>),

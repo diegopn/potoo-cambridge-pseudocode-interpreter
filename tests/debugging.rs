@@ -340,3 +340,43 @@ fn debug_pointer_targets_include_fields_and_frozen_indices() {
     assert!(targets.contains(&"cells[2]"), "{targets:?}");
     assert!(targets.contains(&"item.first"), "{targets:?}");
 }
+
+#[test]
+fn nested_routines_show_globals_without_caller_locals() {
+    let source = r#"
+DECLARE value : INTEGER
+PROCEDURE ReadGlobal()
+ OUTPUT value
+ENDPROCEDURE
+PROCEDURE Outer()
+ DECLARE value : INTEGER
+ DECLARE secret : INTEGER
+ value <- 40
+ CALL ReadGlobal()
+ENDPROCEDURE
+value <- 5
+CALL Outer()
+"#;
+    let line = source
+        .lines()
+        .position(|line| line.trim() == "OUTPUT value")
+        .unwrap()
+        + 1;
+    let program = program(source);
+    let mut interpreter = Interpreter::new(Capture::default());
+    let mut steps = Steps::default();
+    interpreter.run_debug(&program, &mut steps).unwrap();
+    let event = steps
+        .events
+        .iter()
+        .find(|event| event.line == line)
+        .unwrap();
+    assert!(
+        event
+            .values
+            .iter()
+            .any(|(name, value)| name == "value" && value.display == "5")
+    );
+    assert!(!event.values.iter().any(|(name, _)| name == "secret"));
+    assert_eq!(interpreter.host().0, ["5"]);
+}

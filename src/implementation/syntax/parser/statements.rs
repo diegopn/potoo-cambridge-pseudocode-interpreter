@@ -11,18 +11,19 @@ impl Parser<'_> {
             self.at += 1;
             let upper = source.to_ascii_uppercase();
             if upper.starts_with("DECLARE ") {
-                let (name, value) = parse_declaration(&source[8..], line, &self.types)?;
+                let (name, value) =
+                    parse_declaration(&source[8..], line, &self.types, self.raw_line(line))?;
                 body.push(Stmt::Declare(name, value).located(line));
             } else if upper.starts_with("CONSTANT ") {
                 if self.routine_body_depth == 0 {
-                    return Err(diag(
+                    return Err(self.error_at(
                         line,
-                        1,
+                        source,
                         "CONSTANT inside a control block must be declared in a routine",
                     ));
                 }
                 body.push(
-                    parse_constant_declaration(&source[9..], line)
+                    parse_constant_declaration(&source[9..], line, self.raw_line(line))
                         .map(|(name, value)| Stmt::Constant(name, value).located(line))?,
                 );
             } else {
@@ -56,93 +57,104 @@ impl Parser<'_> {
         if starts_with_ascii_case(source, "OPENFILE ") {
             let rest = source[9..].trim();
             let Some(for_at) = find_word(rest, "FOR") else {
-                return Err(diag(line, 1, "OPENFILE requires FOR and a file mode"));
+                return Err(self.error_at(line, source, "OPENFILE requires FOR and a file mode"));
             };
-            let path = ExprParser::parse(rest[..for_at].trim(), line)?;
+            let path = self.expression(rest[..for_at].trim(), line)?;
             let mode = match rest[for_at + 3..].trim().to_ascii_uppercase().as_str() {
                 "READ" => FileMode::Read,
                 "WRITE" => FileMode::Write,
                 "APPEND" => FileMode::Append,
                 "RANDOM" => FileMode::Random,
-                mode => return Err(diag(line, for_at + 4, format!("unknown file mode {mode}"))),
+                mode => {
+                    return Err(self.error_at(
+                        line,
+                        rest[for_at + 3..].trim_start(),
+                        format!("unknown file mode {mode}"),
+                    ));
+                }
             };
             return Ok(Stmt::OpenFile(path, mode));
         }
         if starts_with_ascii_case(source, "READFILE ") {
             let parts = split_commas(&source[9..]);
             if parts.len() != 2 {
-                return Err(diag(
+                return Err(self.error_at(
                     line,
-                    1,
+                    source,
                     "READFILE requires a file and destination variable",
                 ));
             }
             return Ok(Stmt::ReadFile(
-                ExprParser::parse(parts[0].trim(), line)?,
-                parse_target(parts[1].trim(), line)?,
+                self.expression(parts[0].trim(), line)?,
+                parse_target(parts[1].trim(), line, self.raw_line(line))?,
             ));
         }
         if starts_with_ascii_case(source, "WRITEFILE ") {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
-                return Err(diag(
+                return Err(self.error_at(
                     line,
-                    1,
+                    source,
                     "WRITEFILE requires a file and one line of data",
                 ));
             }
             return Ok(Stmt::WriteFile(
-                ExprParser::parse(parts[0].trim(), line)?,
-                ExprParser::parse(parts[1].trim(), line)?,
+                self.expression(parts[0].trim(), line)?,
+                self.expression(parts[1].trim(), line)?,
             ));
         }
         if starts_with_ascii_case(source, "CLOSEFILE ") {
-            return Ok(Stmt::CloseFile(ExprParser::parse(
-                source[10..].trim(),
-                line,
-            )?));
+            return Ok(Stmt::CloseFile(self.expression(source[10..].trim(), line)?));
         }
         if starts_with_ascii_case(source, "SEEK ") {
             let parts = split_commas(&source[5..]);
             if parts.len() != 2 {
-                return Err(diag(line, 1, "SEEK requires a file and record address"));
+                return Err(self.error_at(line, source, "SEEK requires a file and record address"));
             }
             return Ok(Stmt::Seek(
-                ExprParser::parse(parts[0].trim(), line)?,
-                ExprParser::parse(parts[1].trim(), line)?,
+                self.expression(parts[0].trim(), line)?,
+                self.expression(parts[1].trim(), line)?,
             ));
         }
         if starts_with_ascii_case(source, "GETRECORD ") {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
-                return Err(diag(
+                return Err(self.error_at(
                     line,
-                    1,
+                    source,
                     "GETRECORD requires a file and destination variable",
                 ));
             }
             return Ok(Stmt::GetRecord(
-                ExprParser::parse(parts[0].trim(), line)?,
-                parse_target(parts[1].trim(), line)?,
+                self.expression(parts[0].trim(), line)?,
+                parse_target(parts[1].trim(), line, self.raw_line(line))?,
             ));
         }
         if starts_with_ascii_case(source, "PUTRECORD ") {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
-                return Err(diag(line, 1, "PUTRECORD requires a file and record value"));
+                return Err(self.error_at(
+                    line,
+                    source,
+                    "PUTRECORD requires a file and record value",
+                ));
             }
             return Ok(Stmt::PutRecord(
-                ExprParser::parse(parts[0].trim(), line)?,
-                ExprParser::parse(parts[1].trim(), line)?,
+                self.expression(parts[0].trim(), line)?,
+                self.expression(parts[1].trim(), line)?,
             ));
         }
         if starts_with_ascii_case(source, "INPUT ") {
-            return Ok(Stmt::Input(parse_target(source[6..].trim(), line)?));
+            return Ok(Stmt::Input(parse_target(
+                source[6..].trim(),
+                line,
+                self.raw_line(line),
+            )?));
         }
         if starts_with_ascii_case(source, "OUTPUT ") {
             let expressions = split_commas(&source[7..])
                 .into_iter()
-                .map(|s| ExprParser::parse(s.trim(), line))
+                .map(|s| self.expression(s.trim(), line))
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(Stmt::Output(expressions));
         }
@@ -161,20 +173,30 @@ impl Parser<'_> {
             } else {
                 2
             };
-            let target = parse_target(source[..position].trim(), line)?;
-            let value = ExprParser::parse(source[position + width..].trim(), line)?;
+            let target = parse_target(source[..position].trim(), line, self.raw_line(line))?;
+            let value = self.expression(source[position + width..].trim(), line)?;
             return Ok(Stmt::Assign(target, value));
         }
-        if let Some(statement) = self.method_call_statement(line, source) {
+        if source.contains('.')
+            && let Some(statement) = self.method_call_statement(line, source)?
+        {
             return Ok(statement);
         }
-        Err(diag(line, 1, format!("unsupported statement `{source}`")))
+        Err(self.error_at(line, source, format!("unsupported statement `{source}`")))
     }
 
     fn if_statement(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
-        let then =
-            find_ascii_case(source, " THEN").ok_or_else(|| diag(line, 1, "IF requires THEN"))?;
-        let condition = ExprParser::parse(source[3..then].trim(), line)?;
+        let then = find_word(&source[3..], "THEN")
+            .map(|position| position + 3)
+            .ok_or_else(|| self.error_at(line, source, "IF requires THEN"))?;
+        if !source[then + 4..].trim().is_empty() {
+            return Err(self.error_at(
+                line,
+                source[then + 4..].trim_start(),
+                "unexpected text after THEN",
+            ));
+        }
+        let condition = self.expression(source[3..then].trim(), line)?;
         let yes = self.block_until(&["ELSE", "ENDIF"])?;
         let no = if self.at < self.lines.len() && eq(&self.lines[self.at].1, "ELSE") {
             self.at += 1;
@@ -183,14 +205,14 @@ impl Parser<'_> {
             Vec::new()
         };
         if self.at >= self.lines.len() || !eq(&self.lines[self.at].1, "ENDIF") {
-            return Err(diag(line, 1, "IF is missing ENDIF"));
+            return Err(self.error_at(line, source, "IF is missing ENDIF"));
         }
         self.at += 1;
         Ok(Stmt::If(condition, yes, no))
     }
 
     fn case_statement(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
-        let selector = ExprParser::parse(source[8..].trim(), line)?;
+        let selector = self.expression(source[8..].trim(), line)?;
         let mut arms = Vec::new();
         let mut otherwise_seen = false;
         while self.at < self.lines.len() {
@@ -200,26 +222,30 @@ impl Parser<'_> {
                 return Ok(Stmt::Case(selector, arms));
             }
             let Some(colon) = case_colon(&text) else {
-                return Err(diag(
+                return Err(self.error_at(
                     arm_line,
-                    1,
+                    text,
                     "CASE branch requires a label followed by `:`",
                 ));
             };
             let label = text[..colon].trim();
             if otherwise_seen {
-                return Err(diag(arm_line, 1, "OTHERWISE must be the final CASE branch"));
+                return Err(self.error_at(
+                    arm_line,
+                    text,
+                    "OTHERWISE must be the final CASE branch",
+                ));
             }
             let (lower, upper_bound) = if eq(label, "OTHERWISE") {
                 otherwise_seen = true;
                 (None, None)
             } else if let Some(range) = find_word(label, "TO") {
                 (
-                    Some(ExprParser::parse(label[..range].trim(), arm_line)?),
-                    Some(ExprParser::parse(label[range + 2..].trim(), arm_line)?),
+                    Some(self.expression(label[..range].trim(), arm_line)?),
+                    Some(self.expression(label[range + 2..].trim(), arm_line)?),
                 )
             } else {
-                (Some(ExprParser::parse(label, arm_line)?), None)
+                (Some(self.expression(label, arm_line)?), None)
             };
             self.at += 1;
             let mut statements = Vec::new();
@@ -229,7 +255,31 @@ impl Parser<'_> {
             }
             while self.at < self.lines.len() {
                 let (next_line, next) = self.lines[self.at];
-                if eq(&next, "ENDCASE") || case_colon(&next).is_some() {
+                if eq(&next, "ENDCASE") {
+                    break;
+                }
+                if starts_with_ascii_case(&next, "DECLARE ") {
+                    self.at += 1;
+                    let (name, value) = parse_declaration(
+                        &next[8..],
+                        next_line,
+                        &self.types,
+                        self.raw_line(next_line),
+                    )?;
+                    statements.push(Stmt::Declare(name, value).located(next_line));
+                    continue;
+                }
+                if starts_with_ascii_case(&next, "CONSTANT ") && self.routine_body_depth > 0 {
+                    self.at += 1;
+                    let (name, value) = parse_constant_declaration(
+                        &next[9..],
+                        next_line,
+                        self.raw_line(next_line),
+                    )?;
+                    statements.push(Stmt::Constant(name, value).located(next_line));
+                    continue;
+                }
+                if case_colon(&next).is_some() {
                     break;
                 }
                 self.at += 1;
@@ -241,14 +291,14 @@ impl Parser<'_> {
                 body: statements,
             });
         }
-        Err(diag(line, 1, "CASE is missing ENDCASE"))
+        Err(self.error_at(line, source, "CASE is missing ENDCASE"))
     }
 
     fn for_statement(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
         let body_text = &source[4..];
         let arrow = body_text.find('←').or_else(|| body_text.find("<-"));
         let Some(arrow) = arrow else {
-            return Err(diag(line, 1, "FOR requires an assignment arrow"));
+            return Err(self.error_at(line, source, "FOR requires an assignment arrow"));
         };
         let name = body_text[..arrow].trim().to_owned();
         let arrow_width = if body_text[arrow..].starts_with('←') {
@@ -257,20 +307,18 @@ impl Parser<'_> {
             2
         };
         let rest = body_text[arrow + arrow_width..].trim();
-        let upper_rest = rest.to_ascii_uppercase();
-        let to = upper_rest
-            .find(" TO ")
-            .ok_or_else(|| diag(line, arrow + 1, "FOR requires TO"))?;
-        let start = ExprParser::parse(rest[..to].trim(), line)?;
-        let after_to = &rest[to + 4..];
-        let step_pos = after_to.to_ascii_uppercase().find(" STEP ");
+        let to =
+            find_word(rest, "TO").ok_or_else(|| self.error_at(line, rest, "FOR requires TO"))?;
+        let start = self.expression(rest[..to].trim(), line)?;
+        let after_to = rest[to + 2..].trim_start();
+        let step_pos = find_word(after_to, "STEP");
         let (end_text, step_text) = if let Some(pos) = step_pos {
-            (&after_to[..pos], &after_to[pos + 6..])
+            (&after_to[..pos], &after_to[pos + 4..])
         } else {
             (after_to, "1")
         };
-        let end = ExprParser::parse(end_text.trim(), line)?;
-        let step = ExprParser::parse(step_text.trim(), line)?;
+        let end = self.expression(end_text.trim(), line)?;
+        let step = self.expression(step_text.trim(), line)?;
         let body = self.block_until(&["NEXT"])?;
         if self.at >= self.lines.len()
             || !self.lines[self.at]
@@ -278,13 +326,13 @@ impl Parser<'_> {
                 .to_ascii_uppercase()
                 .starts_with("NEXT")
         {
-            return Err(diag(line, 1, "FOR is missing NEXT"));
+            return Err(self.error_at(line, source, "FOR is missing NEXT"));
         }
         let next_identifier = self.lines[self.at].1[4..].trim();
         if !next_identifier.is_empty() && !eq(next_identifier, &name) {
-            return Err(diag(
+            return Err(self.error_at(
                 self.lines[self.at].0,
-                5,
+                next_identifier,
                 "NEXT identifier does not match FOR counter",
             ));
         }
@@ -293,11 +341,12 @@ impl Parser<'_> {
     }
 
     fn while_statement(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
-        let condition_end = find_ascii_case(source, " DO").unwrap_or(source.len());
-        let condition = ExprParser::parse(source[6..condition_end].trim(), line)?;
+        let rest = &source[6..];
+        let condition_end = find_word(rest, "DO").unwrap_or(rest.len());
+        let condition = self.expression(rest[..condition_end].trim(), line)?;
         let body = self.block_until(&["ENDWHILE"])?;
         if self.at >= self.lines.len() {
-            return Err(diag(line, 1, "WHILE is missing ENDWHILE"));
+            return Err(self.error_at(line, source, "WHILE is missing ENDWHILE"));
         }
         self.at += 1;
         Ok(Stmt::While(condition, body))
@@ -306,28 +355,32 @@ impl Parser<'_> {
     fn repeat_statement(&mut self, line: usize) -> Result<Stmt, Diagnostic> {
         let body = self.block_until(&["UNTIL"])?;
         if self.at >= self.lines.len() {
-            return Err(diag(line, 1, "REPEAT is missing UNTIL"));
+            return Err(self.error_at(
+                line,
+                self.raw_line(line).trim_start(),
+                "REPEAT is missing UNTIL",
+            ));
         }
         let condition_line = self.lines[self.at].0;
         let condition_text = self.lines[self.at].1[5..].trim();
-        let condition = ExprParser::parse(condition_text, condition_line)?;
+        let condition = self.expression(condition_text, condition_line)?;
         self.at += 1;
         Ok(Stmt::Repeat(body, condition))
     }
 
     fn call_statement(&self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
-        let (name, args) = call_parts(source[5..].trim(), line)?;
+        let (name, args) = call_parts(source[5..].trim(), line, self.raw_line(line))?;
         Ok(Stmt::Call(name, args))
     }
 
     fn super_call_statement(&self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
-        let expression = ExprParser::parse(source, line)?;
+        let expression = self.expression(source, line)?;
         if let Expr::MethodCall(receiver, name, args) = expression {
             if matches!(*receiver, Expr::Variable(ref keyword) if eq(keyword, "SUPER")) {
                 return Ok(Stmt::SuperCall(name, args));
             }
         }
-        Err(diag(line, 1, "SUPER requires a parent-class method call"))
+        Err(self.error_at(line, source, "SUPER requires a parent-class method call"))
     }
 
     fn return_statement(&self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
@@ -335,12 +388,12 @@ impl Parser<'_> {
         Ok(Stmt::Return(if rest.is_empty() {
             None
         } else {
-            Some(ExprParser::parse(rest, line)?)
+            Some(self.expression(rest, line)?)
         }))
     }
 
-    fn method_call_statement(&self, line: usize, source: &str) -> Option<Stmt> {
-        let expression = ExprParser::parse(source, line).ok()?;
-        matches!(expression, Expr::MethodCall(_, _, _)).then_some(Stmt::MethodCall(expression))
+    fn method_call_statement(&self, line: usize, source: &str) -> Result<Option<Stmt>, Diagnostic> {
+        let expression = self.expression(source, line)?;
+        Ok(matches!(expression, Expr::MethodCall(_, _, _)).then_some(Stmt::MethodCall(expression)))
     }
 }

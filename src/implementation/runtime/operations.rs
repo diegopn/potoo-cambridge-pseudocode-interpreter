@@ -265,14 +265,29 @@ pub(super) fn binary(left: Value, op: Op, right: Value) -> Result<Value, Runtime
             }
             _ => Err(runtime_error("`&` concatenates two STRING values")),
         },
-        Eq => Ok(Value::Boolean(values_equal(&left, &right))),
-        Ne => Ok(Value::Boolean(!values_equal(&left, &right))),
+        Eq | Ne => {
+            let numeric = matches!(
+                (&left, &right),
+                (
+                    Value::Integer(_) | Value::Real(_),
+                    Value::Integer(_) | Value::Real(_)
+                )
+            );
+            if !numeric && super::value_type_signature(&left) != super::value_type_signature(&right)
+            {
+                return Err(runtime_error("comparison requires compatible values"));
+            }
+            let equal = values_equal(&left, &right);
+            Ok(Value::Boolean(if op == Eq { equal } else { !equal }))
+        }
         Lt | Le | Gt | Ge => {
             let ordering = match (&left, &right) {
                 (Value::Integer(a), Value::Integer(b)) => Some(a.cmp(b)),
-                (Value::Integer(_) | Value::Real(_), Value::Integer(_) | Value::Real(_)) => {
-                    as_number(left)?.partial_cmp(&as_number(right)?)
+                (Value::Integer(a), Value::Real(b)) => compare_integer_real(*a, *b),
+                (Value::Real(a), Value::Integer(b)) => {
+                    compare_integer_real(*b, *a).map(|order| order.reverse())
                 }
+                (Value::Real(a), Value::Real(b)) => a.partial_cmp(b),
                 (Value::Character(a), Value::Character(b)) => Some(a.cmp(b)),
                 (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
                 (Value::Date(Some(a)), Value::Date(Some(b))) => Some(a.cmp(b)),
@@ -328,10 +343,29 @@ pub(super) fn shift_enumeration(value: &Value, offset: i64) -> Result<Value, Run
     })
 }
 
+fn compare_integer_real(integer: i64, real: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if !real.is_finite() {
+        return (integer as f64).partial_cmp(&real);
+    }
+    let truncated = real as i128;
+    let ordering = (integer as i128).cmp(&truncated);
+    if ordering != Ordering::Equal {
+        return Some(ordering);
+    }
+    Some(if real.fract() > 0.0 {
+        Ordering::Less
+    } else if real.fract() < 0.0 {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    })
+}
+
 pub(super) fn values_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Integer(a), Value::Real(b)) | (Value::Real(b), Value::Integer(a)) => {
-            (*a as f64) == *b
+            compare_integer_real(*a, *b) == Some(std::cmp::Ordering::Equal)
         }
         (
             Value::Set {

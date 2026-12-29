@@ -56,6 +56,8 @@ The parser records the chosen guide edition in the program and execution result.
 
 ## Current limits
 
+The default recursion limit is 32 active routine calls and can be changed with `Interpreter::with_recursion_limit`. Execution also stops when the thread has less than 64 KiB of stack space remaining. Linux, macOS, and Windows provide stack bounds; routine calls are rejected if the bounds cannot be determined. Deeply nested source can still exhaust the parser stack before execution.
+
 Set declarations and `DEFINE` constants are supported; set membership and mutation syntax is not defined in the selected guides. Edition-specific syntax beyond the shared core is not implemented. The CLI implements text-file modes; random-record operations require an embedding host to implement the `Host` file methods. The host controls paths, permissions, text encoding, and random-record storage. Date literals and scalar input use the documented `dd/mm/yyyy` format and are calendar-validated. The guides do not define text serialization formats for arrays, records, sets, pointers, or objects. The default `Host::input_value` parses scalar values from `input()` and requires a host override for compound values; the interpreter validates returned values against the declared type. Pointer input must provide an address meaningful to the current interpreter. Object assignment requires the same declared class. Addresses of routine-local variables expire when the routine returns. See [reference coverage](REFERENCE-COVERAGE.md) for these boundaries.
 
 ## Source example
