@@ -1,11 +1,14 @@
+pub use debugging::{DebugAction, DebugEvent, DebugValue, Debugger};
 use std::collections::HashMap;
 use std::fmt;
 
 mod builtins;
 mod calls;
+mod debugging;
 mod expressions;
 mod files;
 mod operations;
+pub(in crate::implementation) mod stack;
 mod statements;
 mod targets;
 
@@ -20,6 +23,11 @@ use operations::{
 };
 
 pub trait Host {
+    /// Poll for cancellation during normal and debug execution.
+    /// Blocking host operations must support cancellation independently.
+    fn should_stop(&mut self) -> bool {
+        false
+    }
     fn input(&mut self) -> Result<String, String>;
     /// Returns a value compatible with `expected`. Hosts may override this to
     /// collect arrays, records, sets, objects, or pointers as typed values.
@@ -144,13 +152,15 @@ pub struct Interpreter<H: Host> {
     host: H,
     step_limit: usize,
     recursion_limit: usize,
+    last_error_line: Option<usize>,
 }
 impl<H: Host> Interpreter<H> {
     pub fn new(host: H) -> Self {
         Self {
             host,
             step_limit: 5_000_000,
-            recursion_limit: 512,
+            recursion_limit: 32,
+            last_error_line: None,
         }
     }
     pub fn with_step_limit(mut self, limit: usize) -> Self {
@@ -167,21 +177,38 @@ impl<H: Host> Interpreter<H> {
     pub fn host_mut(&mut self) -> &mut H {
         &mut self.host
     }
+    /// Original source line of the most recent runtime failure, when available.
+    /// Cleared at the beginning of each run.
+    pub fn last_error_line(&self) -> Option<usize> {
+        self.last_error_line
+    }
     pub fn run(&mut self, program: &Program) -> Result<Execution, RuntimeError> {
-        self.run_with_variables(program, program.variables.clone())
+        self.run_with_variables(program, program.variables.clone(), None)
     }
 
     /// Runs a program once, moving its initial variables into the execution state.
     pub fn run_owned(&mut self, mut program: Program) -> Result<Execution, RuntimeError> {
         let variables = std::mem::take(&mut program.variables);
-        self.run_with_variables(&program, variables)
+        self.run_with_variables(&program, variables, None)
     }
 
-    fn run_with_variables(
+    /// Runs with cooperative debugging. The debugger initially receives the first
+    /// statement, then receives steps or requested breakpoints.
+    pub fn run_debug(
         &mut self,
         program: &Program,
-        mut variables: HashMap<String, Value>,
+        debugger: &mut dyn Debugger,
     ) -> Result<Execution, RuntimeError> {
+        self.run_with_variables(program, program.variables.clone(), Some(debugger))
+    }
+
+    fn run_with_variables<'a>(
+        &'a mut self,
+        program: &'a Program,
+        mut variables: HashMap<String, Value>,
+        debugger: Option<&'a mut dyn Debugger>,
+    ) -> Result<Execution, RuntimeError> {
+        self.last_error_line = None;
         let mut runtime = Runtime {
             program,
             host: &mut self.host,
@@ -189,6 +216,7 @@ impl<H: Host> Interpreter<H> {
             step_limit: self.step_limit,
             recursion_depth: 0,
             recursion_limit: self.recursion_limit,
+            stack_bounds: stack::current_stack_bounds(),
             references: HashMap::new(),
             local_constants: Vec::new(),
             reference_sequence: 0,
@@ -197,10 +225,16 @@ impl<H: Host> Interpreter<H> {
             open_files: HashMap::new(),
             current_class: None,
             current_self: None,
+            debugger,
+            debug_step: true,
+            debug_names: None,
+            debug_owner: None,
+            error_line: None,
         };
         let outcome = runtime.execute_block(&mut variables, &program.body);
         let executed_statements = runtime.steps;
         let cleanup = runtime.close_open_files();
+        self.last_error_line = runtime.error_line;
         match outcome {
             Err(error) => Err(error),
             Ok(Flow::Next) => {
@@ -228,6 +262,7 @@ struct Runtime<'a, H: Host> {
     step_limit: usize,
     recursion_depth: usize,
     recursion_limit: usize,
+    stack_bounds: Option<stack::Bounds>,
     references: HashMap<String, Target>,
     local_constants: Vec<HashMap<String, Value>>,
     reference_sequence: u64,
@@ -236,6 +271,11 @@ struct Runtime<'a, H: Host> {
     open_files: HashMap<String, FileMode>,
     current_class: Option<String>,
     current_self: Option<String>,
+    debugger: Option<&'a mut dyn Debugger>,
+    debug_step: bool,
+    debug_names: Option<Vec<String>>,
+    debug_owner: Option<String>,
+    error_line: Option<usize>,
 }
 
 pub(super) fn expression_target(expression: &Expr) -> Result<Target, RuntimeError> {
@@ -261,7 +301,10 @@ pub(super) fn expression_target(expression: &Expr) -> Result<Target, RuntimeErro
 
 fn target_root_name(target: &Target) -> Option<&str> {
     match target {
-        Target::Variable(name) | Target::Index(name, _) => Some(name),
+        Target::Variable(name)
+        | Target::Index(name, _)
+        | Target::Storage(name)
+        | Target::StorageIndex(name, _) => Some(name),
         Target::Field(base, _) | Target::NestedIndex(base, _) => target_root_name(base),
         Target::Dereference(_) => None,
     }
@@ -299,5 +342,30 @@ fn array_offset<H: Host>(
 fn runtime_error(message: impl ToString) -> RuntimeError {
     RuntimeError {
         message: message.to_string(),
+    }
+}
+
+impl<H: Host> Runtime<'_, H> {
+    fn check_recursion_limit(&self) -> Result<(), RuntimeError> {
+        if self.recursion_depth >= self.recursion_limit {
+            return Err(runtime_error("routine recursion limit exceeded"));
+        }
+        if !stack::has_space(self.stack_bounds) {
+            return Err(runtime_error(
+                "routine recursion limit exceeded (thread stack capacity)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_execution_stack(&self) -> Result<(), RuntimeError> {
+        if self.stack_bounds.is_some() && !stack::has_space(self.stack_bounds) {
+            return Err(runtime_error(if self.recursion_depth == 0 {
+                "execution stack limit exceeded"
+            } else {
+                "routine recursion limit exceeded (thread stack capacity)"
+            }));
+        }
+        Ok(())
     }
 }

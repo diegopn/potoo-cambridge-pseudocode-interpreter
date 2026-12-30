@@ -6,10 +6,14 @@ impl Parser<'_> {
         source: &str,
         line: usize,
     ) -> Result<(), Diagnostic> {
-        let (name, value) = parse_declaration(source, line, &self.types)?;
+        let (name, value) = parse_declaration(source, line, &self.types, self.raw_line(line))?;
         let key = name.clone();
         if self.variables.contains_key(&key) || self.constants.contains_key(&key) {
-            return Err(diag(line, 9, format!("`{name}` is already declared")));
+            return Err(self.error_at(
+                line,
+                source.split(':').next().unwrap_or(source).trim(),
+                format!("`{name}` is already declared"),
+            ));
         }
         self.variables.insert(key, value);
         Ok(())
@@ -26,13 +30,13 @@ impl Parser<'_> {
             None => (definition, None),
         };
         if !valid_identifier(type_name) {
-            return Err(diag(line, 6, "invalid type name"));
+            return Err(self.error_at(line, type_name, "invalid type name"));
         }
         let key = normalize(type_name);
         if self.types.contains_key(&key) {
-            return Err(diag(
+            return Err(self.error_at(
                 line,
-                6,
+                type_name,
                 format!("type `{type_name}` is already defined"),
             ));
         }
@@ -42,9 +46,9 @@ impl Parser<'_> {
                 let pointed_type_name = pointed_type_name.trim();
                 let pointed_type =
                     default_value(pointed_type_name, &self.types).ok_or_else(|| {
-                        diag(
+                        self.error_at(
                             line,
-                            6,
+                            pointed_type_name,
                             format!("unsupported pointer target type `{pointed_type_name}`"),
                         )
                     })?;
@@ -63,34 +67,42 @@ impl Parser<'_> {
                 let element_type_name = assigned_type[7..].trim();
                 let element_type =
                     default_value(element_type_name, &self.types).ok_or_else(|| {
-                        diag(
+                        self.error_at(
                             line,
-                            6,
+                            element_type_name,
                             format!("unsupported set element type `{element_type_name}`"),
                         )
                     })?;
-                self.types.insert(
+                self.insert_compound_type(
+                    line,
+                    header,
                     key,
                     Value::Set {
                         type_name: normalize(type_name),
                         element_type: Box::new(element_type),
                         values: Vec::new(),
                     },
-                );
+                )?;
                 self.at += 1;
                 return Ok(());
             }
             let values = assigned_type
                 .strip_prefix('(')
                 .and_then(|values| values.strip_suffix(')'))
-                .ok_or_else(|| diag(line, 6, "enumerated TYPE requires `(value1, value2, ...)`"))?;
+                .ok_or_else(|| {
+                    self.error_at(
+                        line,
+                        assigned_type,
+                        "enumerated TYPE requires `(value1, value2, ...)`",
+                    )
+                })?;
             let mut members = Vec::new();
             for value in split_commas(values) {
                 let member = value.trim();
                 if !valid_identifier(member) {
-                    return Err(diag(
+                    return Err(self.error_at(
                         line,
-                        6,
+                        member,
                         format!("invalid enumerated value `{member}`"),
                     ));
                 }
@@ -99,27 +111,27 @@ impl Parser<'_> {
                     .iter()
                     .any(|(existing, _): &(String, String)| existing == &member_key)
                 {
-                    return Err(diag(
+                    return Err(self.error_at(
                         line,
-                        6,
+                        member,
                         format!("enumerated value `{member}` is repeated"),
                     ));
                 }
                 if self.variables.contains_key(&member_key)
                     || self.constants.contains_key(&member_key)
                 {
-                    return Err(diag(
+                    return Err(self.error_at(
                         line,
-                        6,
+                        member,
                         format!("enumerated value `{member}` is already declared"),
                     ));
                 }
                 members.push((member_key, member.to_owned()));
             }
             let Some((_, first)) = members.first() else {
-                return Err(diag(
+                return Err(self.error_at(
                     line,
-                    6,
+                    assigned_type,
                     "enumerated TYPE must include at least one value",
                 ));
             };
@@ -159,36 +171,47 @@ impl Parser<'_> {
             if eq(&source, "ENDTYPE") {
                 self.at += 1;
                 if fields.is_empty() {
-                    return Err(diag(line, 1, "record type must declare at least one field"));
+                    return Err(self.error_at(
+                        line,
+                        header,
+                        "record type must declare at least one field",
+                    ));
                 }
-                self.types.insert(
+                self.insert_compound_type(
+                    line,
+                    header,
                     key,
                     Value::Record {
                         type_name: normalize(type_name),
                         fields,
                     },
-                );
+                )?;
                 return Ok(());
             }
             let upper = source.to_ascii_uppercase();
             if !upper.starts_with("DECLARE ") {
-                return Err(diag(
+                return Err(self.error_at(
                     field_line,
-                    1,
+                    source,
                     "record fields must use `DECLARE name : type`",
                 ));
             }
-            let (field_name, value) = parse_declaration(&source[8..], field_line, &self.types)?;
+            let (field_name, value) = parse_declaration(
+                &source[8..],
+                field_line,
+                &self.types,
+                self.raw_line(field_line),
+            )?;
             if fields.iter().any(|(name, _)| name == &field_name) {
-                return Err(diag(
+                return Err(self.error_at(
                     field_line,
-                    9,
+                    source[8..].split(':').next().unwrap_or(source).trim(),
                     format!("record field `{field_name}` is already declared"),
                 ));
             }
             fields.push((field_name, value));
             self.at += 1;
         }
-        Err(diag(line, 1, "record type is missing ENDTYPE"))
+        Err(self.error_at(line, header, "record type is missing ENDTYPE"))
     }
 }

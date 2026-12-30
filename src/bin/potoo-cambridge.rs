@@ -21,9 +21,12 @@ enum CliFile {
 impl Host for CliHost {
     fn input(&mut self) -> Result<String, String> {
         let mut line = String::new();
-        io::stdin()
+        let count = io::stdin()
             .read_line(&mut line)
             .map_err(|error| error.to_string())?;
+        if count == 0 {
+            return Err("end of standard input".to_owned());
+        }
         Ok(line)
     }
 

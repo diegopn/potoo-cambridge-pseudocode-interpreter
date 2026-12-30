@@ -56,6 +56,8 @@ The parser records the chosen guide edition in the program and execution result.
 
 ## Current limits
 
+The default recursion limit is 32 active routine calls and can be changed with `Interpreter::with_recursion_limit`. Execution also stops when the thread has less than 64 KiB of stack space remaining. Linux, macOS, and Windows provide stack bounds; routine calls are rejected if the bounds cannot be determined. The parser limits expression and compound type nesting to 32 levels and control blocks to 16 levels. Sources exceeding these limits receive a syntax diagnostic. On supported platforms the parser also stops early when the current thread has insufficient stack space. Parentheses, unary operators, calls, field access, and array indices are included in expression nesting.
+
 Set declarations and `DEFINE` constants are supported; set membership and mutation syntax is not defined in the selected guides. Edition-specific syntax beyond the shared core is not implemented. The CLI implements text-file modes; random-record operations require an embedding host to implement the `Host` file methods. The host controls paths, permissions, text encoding, and random-record storage. Date literals and scalar input use the documented `dd/mm/yyyy` format and are calendar-validated. The guides do not define text serialization formats for arrays, records, sets, pointers, or objects. The default `Host::input_value` parses scalar values from `input()` and requires a host override for compound values; the interpreter validates returned values against the declared type. Pointer input must provide an address meaningful to the current interpreter. Object assignment requires the same declared class. Addresses of routine-local variables expire when the routine returns. See [reference coverage](REFERENCE-COVERAGE.md) for these boundaries.
 
 ## Source example
@@ -151,6 +153,32 @@ Cargo installs the command in its configured binary directory, usually `~/.cargo
 ## Use as a Rust library
 
 Choose an edition, call `parse(source, edition)`, then `check(&program)` and `Interpreter::new(host).run(&program)`. Use `run_owned(program)` for one-shot execution to move the initial variable state into the result. Use `run(&program)` when you need to keep the parsed program for another run. Implement `Host` to supply input, output, and random values. Override `Host::input_value` when the host needs to provide an array, record, set, object, or pointer value.
+
+## Cooperative debugging
+
+Call `Interpreter::run_debug(&program, &mut debugger)` with an implementation of
+`Debugger`. The first executable statement produces a `DebugEvent` before
+execution. Return `DebugAction::Step` to receive the next statement, including
+revisited loop headers. Return `Continue` to run until `is_breakpoint` selects
+a source line, or `Stop` to end execution. `should_stop` is polled at statement
+and loop boundaries, including loops without I/O. Blocking host operations
+require cancellation support in the host itself.
+
+Events contain the original one-based line, call depth, and read-only display
+values for the current scope. Private fields are filtered according to the
+current method owner. A pointer's `pointer_target` contains a visible variable
+name only when its target is still valid and can be matched to that variable.
+Other targets, null pointers, and expired references have no target name.
+Snapshots contain no pointer addresses. Runtime errors include an optional
+original source line through `Interpreter::last_error_line()` after a failed run. The existing execution limits
+apply to both entry points.
+
+An embedding editor can replace source instrumentation with a debugger
+implementation that waits for the user's action in `before_statement`, checks
+its cancellation flag in `should_stop`, and maps breakpoints to original line
+numbers. Run the interpreter on a worker thread when waiting for user input.
+Keep the editor's execution session identity and discard late events after
+editing or stopping the source document.
 
 ## License
 

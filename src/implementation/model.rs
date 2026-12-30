@@ -205,6 +205,7 @@ pub(super) struct RoutineParameter {
 
 #[derive(Clone, Debug)]
 pub(super) enum Stmt {
+    Located(usize, Box<Stmt>),
     Declare(String, Value),
     Constant(String, Value),
     Assign(Target, Expr),
@@ -228,6 +229,19 @@ pub(super) enum Stmt {
     PutRecord(Expr, Expr),
 }
 
+impl Stmt {
+    pub(super) fn located(self, line: usize) -> Self {
+        Self::Located(line, Box::new(self))
+    }
+
+    pub(super) fn inner(&self) -> &Self {
+        match self {
+            Self::Located(_, statement) => statement.inner(),
+            _ => self,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMode {
     Read,
@@ -247,6 +261,9 @@ pub(super) struct CaseArm {
 pub(super) enum Target {
     Variable(String),
     Index(String, Vec<Expr>),
+    // Frozen storage bypasses name lookup in subsequent call frames.
+    Storage(String),
+    StorageIndex(String, Vec<Expr>),
     Field(Box<Target>, String),
     NestedIndex(Box<Target>, Vec<Expr>),
     Dereference(Box<Expr>),

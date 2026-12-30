@@ -25,7 +25,7 @@ impl<H: Host> Runtime<'_, H> {
             Target::NestedIndex(base, indices) => self
                 .aliased_target(base)
                 .map(|base| Target::NestedIndex(Box::new(base), indices.clone())),
-            Target::Dereference(_) => None,
+            Target::Storage(_) | Target::StorageIndex(_, _) | Target::Dereference(_) => None,
         }
     }
 
@@ -87,19 +87,20 @@ impl<H: Host> Runtime<'_, H> {
             return self.target_value(&aliased, variables);
         }
         match target {
-            Target::Variable(name) => variables
+            Target::Variable(name) | Target::Storage(name) => variables
                 .get(name)
                 .cloned()
                 .ok_or_else(|| runtime_error(format!("undefined variable `{name}`"))),
-            Target::Index(name, indices) => {
-                let value = variables
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| runtime_error(format!("undefined array `{name}`")))?;
-                let Value::Array { bounds, values } = value else {
-                    return Err(runtime_error(format!("`{name}` is not an array")));
+            Target::Index(name, indices) | Target::StorageIndex(name, indices) => {
+                let bounds = match variables.get(name) {
+                    Some(Value::Array { bounds, .. }) => bounds.clone(),
+                    Some(_) => return Err(runtime_error(format!("`{name}` is not an array"))),
+                    None => return Err(runtime_error(format!("undefined array `{name}`"))),
                 };
                 let offset = array_offset(&bounds, indices, variables, self)?;
+                let Some(Value::Array { values, .. }) = variables.get(name) else {
+                    return Err(runtime_error(format!("`{name}` is not an array")));
+                };
                 values
                     .get(offset)
                     .cloned()
@@ -153,20 +154,18 @@ impl<H: Host> Runtime<'_, H> {
             return self.assign_target(&aliased, value, variables);
         }
         match target {
-            Target::Variable(name) => {
+            Target::Variable(name) | Target::Storage(name) => {
                 let current = variables
                     .get_mut(name)
                     .ok_or_else(|| runtime_error(format!("undefined variable `{name}`")))?;
                 *current = coerce_assignment(current, value)?;
                 Ok(())
             }
-            Target::Index(name, indices) => {
-                let current = variables
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| runtime_error(format!("undefined array `{name}`")))?;
-                let Value::Array { bounds, .. } = current else {
-                    return Err(runtime_error(format!("`{name}` is not an array")));
+            Target::Index(name, indices) | Target::StorageIndex(name, indices) => {
+                let bounds = match variables.get(name) {
+                    Some(Value::Array { bounds, .. }) => bounds.clone(),
+                    Some(_) => return Err(runtime_error(format!("`{name}` is not an array"))),
+                    None => return Err(runtime_error(format!("undefined array `{name}`"))),
                 };
                 let offset = array_offset(&bounds, indices, variables, self)?;
                 let Some(Value::Array { values, .. }) = variables.get_mut(name) else {
@@ -228,8 +227,8 @@ impl<H: Host> Runtime<'_, H> {
             return self.freeze_target(variables, aliased);
         }
         match target {
-            Target::Variable(name) => Ok(Target::Variable(name)),
-            Target::Index(name, indices) => {
+            Target::Variable(name) | Target::Storage(name) => Ok(Target::Storage(name)),
+            Target::Index(name, indices) | Target::StorageIndex(name, indices) => {
                 let indices = indices
                     .iter()
                     .map(|index| {
@@ -238,7 +237,7 @@ impl<H: Host> Runtime<'_, H> {
                             .map(Expr::Integer)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(Target::Index(name, indices))
+                Ok(Target::StorageIndex(name, indices))
             }
             Target::Field(base, field) => Ok(Target::Field(
                 Box::new(self.freeze_target(variables, *base)?),

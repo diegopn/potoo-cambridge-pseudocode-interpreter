@@ -106,7 +106,7 @@ fn cli_preserves_unicode_columns_doubled_quotes_escapes_and_date_literals() {
         None,
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).starts_with("1:6:"));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("1:13:"));
 
     let output = run_source(
         "OUTPUT \"he said \"\"ok\"\"\"\nOUTPUT \"line\\nfeed\\tend\"\nOUTPUT '🙂'\nOUTPUT 29/02/2024\n",
@@ -141,5 +141,161 @@ fn cli_rejects_malformed_source_with_useful_diagnostic() {
     assert!(
         stderr.to_lowercase().contains("unsupported"),
         "missing useful diagnostic: {stderr}"
+    );
+}
+
+#[test]
+fn indexed_input_resolves_the_destination_once() {
+    let output = run_source(
+        "DECLARE a : ARRAY[1:2] OF INTEGER\nDECLARE i : INTEGER\nFUNCTION F() RETURNS INTEGER\n i <- i + 1\n RETURN i\nENDFUNCTION\nINPUT a[F()]\nOUTPUT a[1], \",\" , a[2], \",\" , i",
+        &["--edition", "2026"],
+        Some(b"42\n"),
+    );
+    assert_output(&output, b"42,0,1\n");
+}
+
+#[test]
+fn for_counter_supports_local_and_byref_variables() {
+    let output = run_source(
+        "PROCEDURE P(BYREF i : INTEGER)\n FOR i <- 1 TO 3\n  OUTPUT i\n NEXT i\nENDPROCEDURE\nDECLARE x : INTEGER\nCALL P(x)\nOUTPUT x\nPROCEDURE Q()\n DECLARE j : INTEGER\n FOR j <- 4 TO 5\n  OUTPUT j\n NEXT j\nENDPROCEDURE\nCALL Q()",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, b"1\n2\n3\n3\n4\n5\n");
+}
+
+#[test]
+fn for_rejects_real_counter() {
+    let output = run_source(
+        "DECLARE x : REAL\nFOR x <- 1 TO 2\n OUTPUT x\nNEXT x",
+        &["--edition", "2026"],
+        None,
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("FOR counter must be an INTEGER"));
+}
+
+#[test]
+fn if_rejects_trailing_text_and_ignores_keywords_in_literals() {
+    let output = run_source(
+        "IF TRUE THEN OUTPUT \"yes\"\nENDIF",
+        &["--edition", "2026"],
+        None,
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected text after THEN"));
+    let output = run_source(
+        "IF \" THEN\" = \" THEN\" THEN\n OUTPUT \"yes\"\nENDIF",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, b"yes\n");
+}
+
+#[test]
+fn for_ignores_keywords_in_literals_and_nested_expressions() {
+    let output = run_source(
+        "DECLARE i : INTEGER\nFOR i <- LENGTH(\"a TO b STEP c\") TO 15 STEP 3\n OUTPUT i\nNEXT i",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, b"13\n");
+}
+
+#[test]
+fn guide_character_delimiters_and_negative_literals_work() {
+    let output = run_source(
+        "CONSTANT K = -3\nCONSTANT R = -1.5\nDECLARE c : CHAR\nc <- ꞌAꞌ\nCASE OF c\n ꞌAꞌ:\n  DECLARE x : INTEGER\n  x <- K\n  OUTPUT c, \",\", x, \",\", R\n OTHERWISE:\n  OUTPUT \"wrong\"\nENDCASE",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, b"A,-3,-1.5\n");
+}
+
+#[test]
+fn return_values_are_coerced_to_the_declared_type() {
+    let output = run_source(
+        "FUNCTION F() RETURNS REAL\n RETURN 3\nENDFUNCTION\nOUTPUT F() DIV 2",
+        &["--edition", "2026"],
+        None,
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("INTEGER"));
+}
+
+#[test]
+fn numeric_builtins_and_comparisons_preserve_integer_precision() {
+    let output = run_source(
+        "OUTPUT INT(9007199254740993)\nOUTPUT 9007199254740993 = 9007199254740992.0\nOUTPUT 9007199254740993 > 9007199254740992.0\nOUTPUT -9007199254740993 < (-9007199254740992.0)",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, b"9007199254740993\nFALSE\nTRUE\nTRUE\n");
+    for source in ["OUTPUT RAND(0.5)", "OUTPUT 1 = \"1\"", "OUTPUT 1 <> \"1\""] {
+        assert!(
+            !run_source(source, &["--edition", "2026"], None)
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn eof_is_distinct_from_an_empty_input_line() {
+    let source = "DECLARE s : STRING\nINPUT s\nOUTPUT \"[\", s, \"]\"";
+    let output = run_source(source, &["--edition", "2026"], None);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("end of standard input"));
+    assert_output(
+        &run_source(source, &["--edition", "2026"], Some(b"\n")),
+        b"[]\n",
+    );
+}
+
+#[test]
+fn invalid_identifiers_and_unknown_routine_types_are_rejected() {
+    for source in [
+        "DECLARE _x : INTEGER",
+        "DECLARE IF : INTEGER",
+        "FUNCTION F(x : NOSUCH) RETURNS INTEGER\n RETURN 1\nENDFUNCTION",
+        "FUNCTION F() RETURNS NOSUCH\n RETURN 1\nENDFUNCTION",
+    ] {
+        assert!(
+            !run_source(source, &["--edition", "2026"], None)
+                .status
+                .success(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn define_accepts_guide_characters_and_negative_numeric_literals() {
+    let output = run_source(
+        "TYPE Letters = SET OF CHAR\nDEFINE vowels (ꞌAꞌ, 'E') : Letters\nDECLARE letters : Letters\nletters <- vowels\nOUTPUT ꞌAꞌ, 'E'",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, b"AE\n");
+    let output = run_source(
+        "TYPE Numbers = SET OF INTEGER\nDEFINE negatives (-3, -4) : Numbers\nDECLARE values : Numbers\nvalues <- negatives\nOUTPUT 1",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_output(&output, b"1\n");
+}
+
+#[test]
+fn cli_reports_original_columns_for_inline_case_statements() {
+    let output = run_source(
+        "  CASE OF 1\n  1: OUTPUT \"á🙂\", 2 + @\n  ENDCASE",
+        &["--edition", "2026"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).starts_with("2:23:"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }

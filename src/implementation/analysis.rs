@@ -11,6 +11,28 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
             .flat_map(|class| class.methods.values().map(|method| &method.routine)),
     );
     for routine in routines {
+        for (type_name, description) in routine
+            .parameters
+            .iter()
+            .map(|parameter| (&parameter.type_name, "parameter"))
+            .chain(
+                routine
+                    .return_type
+                    .iter()
+                    .map(|type_name| (type_name, "return")),
+            )
+        {
+            if super::syntax::default_value(type_name, &program.types).is_none() {
+                return Err(vec![diag(
+                    routine.line,
+                    1,
+                    format!(
+                        "unknown {description} type `{type_name}` in routine `{}`",
+                        routine.name
+                    ),
+                )]);
+            }
+        }
         let mut declared = Vec::new();
         for parameter in &routine.parameters {
             let name = normalize(&parameter.name);
@@ -61,7 +83,7 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
 }
 
 fn contains_return(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| match stmt {
+    body.iter().any(|stmt| match stmt.inner() {
         Stmt::Return(_) => true,
         Stmt::If(_, a, b) => contains_return(a) || contains_return(b),
         Stmt::Case(_, arms) => arms.iter().any(|arm| contains_return(&arm.body)),
@@ -73,7 +95,7 @@ fn contains_return(body: &[Stmt]) -> bool {
 pub(super) fn declared_local_initializers(body: &[Stmt]) -> Vec<(String, Value)> {
     fn visit(body: &[Stmt], output: &mut Vec<(String, Value)>) {
         for statement in body {
-            match statement {
+            match statement.inner() {
                 Stmt::Declare(name, value) => output.push((normalize(name), value.clone())),
                 Stmt::If(_, yes, no) => {
                     visit(yes, output);
@@ -99,7 +121,7 @@ pub(super) fn declared_local_initializers(body: &[Stmt]) -> Vec<(String, Value)>
 pub(super) fn declared_local_constants(body: &[Stmt]) -> Vec<(String, Value)> {
     fn visit(body: &[Stmt], output: &mut Vec<(String, Value)>) {
         for statement in body {
-            match statement {
+            match statement.inner() {
                 Stmt::Constant(name, value) => output.push((normalize(name), value.clone())),
                 Stmt::If(_, yes, no) => {
                     visit(yes, output);
