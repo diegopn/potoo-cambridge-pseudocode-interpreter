@@ -8,7 +8,7 @@ mod debugging;
 mod expressions;
 mod files;
 mod operations;
-mod stack;
+pub(in crate::implementation) mod stack;
 mod statements;
 mod targets;
 

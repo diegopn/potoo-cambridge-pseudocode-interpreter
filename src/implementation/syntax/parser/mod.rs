@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use super::super::model::*;
 use super::super::normalize;
-use super::super::runtime::{assign_target_type, expression_target};
+use super::super::runtime::{assign_target_type, expression_target, stack};
 use super::expressions::ExprParser;
 use super::{diag, eq};
 pub(super) struct Parser<'source> {
@@ -22,6 +22,8 @@ pub(super) struct Parser<'source> {
     pub(super) lines: Vec<(usize, &'source str)>,
     pub(super) at: usize,
     pub(super) routine_body_depth: usize,
+    pub(super) statement_depth: usize,
+    stack_bounds: Option<stack::Bounds>,
     pub(super) variables: HashMap<String, Value>,
     pub(super) constants: HashMap<String, Value>,
     pub(super) types: HashMap<String, Value>,
@@ -72,6 +74,8 @@ pub fn parse(source: &str, edition: Edition) -> Result<Program, Vec<Diagnostic>>
         lines,
         at: 0,
         routine_body_depth: 0,
+        statement_depth: 0,
+        stack_bounds: stack::current_stack_bounds(),
         variables: HashMap::new(),
         constants: HashMap::new(),
         types: HashMap::new(),
@@ -150,6 +154,20 @@ fn parse_expression(source: &str, line: usize, raw_line: &str) -> Result<Expr, D
 }
 
 impl Parser<'_> {
+    fn insert_compound_type(
+        &mut self,
+        line: usize,
+        source: &str,
+        name: String,
+        value: Value,
+    ) -> Result<(), Diagnostic> {
+        if !value_fits_nesting(&value, super::expressions::MAX_NESTING) {
+            return Err(self.error_at(line, source, "type nesting limit exceeded"));
+        }
+        self.types.insert(name, value);
+        Ok(())
+    }
+
     fn raw_line(&self, line: usize) -> &str {
         self.raw_lines
             .get(line.saturating_sub(1))
@@ -328,6 +346,14 @@ fn parse_declaration(
     let Some((_, type_text)) = declaration_parts(source) else {
         return Err(diag_at(line, raw_line, name, "invalid identifier"));
     };
+    if type_nesting_exceeded(type_text) {
+        return Err(diag_at(
+            line,
+            raw_line,
+            type_text,
+            "type nesting limit exceeded",
+        ));
+    }
     let value = default_value(type_text, types).ok_or_else(|| {
         diag_at(
             line,
@@ -386,10 +412,66 @@ fn parse_constant_declaration(
     Ok((normalize(name), value))
 }
 
+fn type_nesting_exceeded(mut ty: &str) -> bool {
+    for _ in 1..super::expressions::MAX_NESTING {
+        ty = ty.trim_start();
+        if !ty
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ARRAY["))
+        {
+            return false;
+        }
+        let Some((_, rest)) = ty.split_once(']') else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        if !rest
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("OF "))
+        {
+            return false;
+        }
+        ty = &rest[3..];
+    }
+    ty.trim_start()
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ARRAY["))
+}
+
+fn value_fits_nesting(value: &Value, remaining: usize) -> bool {
+    if remaining == 0 {
+        return false;
+    }
+    match value {
+        Value::Array { values, .. } => values
+            .first()
+            .is_none_or(|value| value_fits_nesting(value, remaining - 1)),
+        Value::Record { fields, .. } | Value::Object { fields, .. } => fields
+            .iter()
+            .all(|(_, value)| value_fits_nesting(value, remaining - 1)),
+        Value::Set { element_type, .. } => value_fits_nesting(element_type, remaining - 1),
+        _ => true,
+    }
+}
+
 pub(in crate::implementation) fn default_value(
     type_text: &str,
     types: &HashMap<String, Value>,
 ) -> Option<Value> {
+    if type_nesting_exceeded(type_text) {
+        return None;
+    }
+    default_value_inner(type_text, types, super::expressions::MAX_NESTING)
+}
+
+fn default_value_inner(
+    type_text: &str,
+    types: &HashMap<String, Value>,
+    remaining: usize,
+) -> Option<Value> {
+    if remaining == 0 {
+        return None;
+    }
     let ty = type_text.trim();
     let upper = ty.to_ascii_uppercase();
     match upper.as_str() {
@@ -402,7 +484,7 @@ pub(in crate::implementation) fn default_value(
         _ => {}
     }
     if let Some(value) = types.get(&normalize(ty)) {
-        return Some(value.clone());
+        return value_fits_nesting(value, remaining).then(|| value.clone());
     }
     if !upper.starts_with("ARRAY[") {
         return None;
@@ -424,7 +506,7 @@ pub(in crate::implementation) fn default_value(
     let rest = ty[close + 1..].trim();
     let upper_rest = rest.to_ascii_uppercase();
     let of = upper_rest.strip_prefix("OF ")?;
-    let element = default_value(of.trim(), types)?;
+    let element = default_value_inner(of.trim(), types, remaining - 1)?;
     let mut count = 1_usize;
     for (low, high) in &bounds {
         let width = *high as i128 - *low as i128 + 1;

@@ -34,8 +34,19 @@ impl Parser<'_> {
     }
 
     pub(super) fn statement(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
-        self.statement_inner(line, source)
-            .map(|statement| statement.located(line))
+        if self.statement_depth >= 16
+            || self
+                .stack_bounds
+                .is_some_and(|bounds| !stack::has_space(Some(bounds)))
+        {
+            return Err(self.error_at(line, source, "statement nesting limit exceeded"));
+        }
+        self.statement_depth += 1;
+        let result = self
+            .statement_inner(line, source)
+            .map(|statement| statement.located(line));
+        self.statement_depth -= 1;
+        result
     }
 
     fn statement_inner(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {

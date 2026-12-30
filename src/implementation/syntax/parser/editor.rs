@@ -136,6 +136,8 @@ fn routine_line(source: &str, is_function: bool) -> EditorLine {
         lines: Vec::new(),
         at: 0,
         routine_body_depth: 0,
+        statement_depth: 0,
+        stack_bounds: stack::current_stack_bounds(),
         variables: HashMap::new(),
         constants: HashMap::new(),
         types: HashMap::new(),

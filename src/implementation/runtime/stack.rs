@@ -1,12 +1,12 @@
 // The supported platforms use downward-growing thread stacks.
 #[derive(Clone, Copy)]
-pub(super) struct Bounds {
+pub(in crate::implementation) struct Bounds {
     bottom: usize,
     top: usize,
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn current_stack_bounds() -> Option<Bounds> {
+pub(in crate::implementation) fn current_stack_bounds() -> Option<Bounds> {
     use std::mem::MaybeUninit;
     use std::ptr;
 
@@ -28,7 +28,7 @@ pub(super) fn current_stack_bounds() -> Option<Bounds> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn current_stack_bounds() -> Option<Bounds> {
+pub(in crate::implementation) fn current_stack_bounds() -> Option<Bounds> {
     // The Apple API returns the high address and the stack size.
     unsafe {
         let thread = libc::pthread_self();
@@ -40,7 +40,7 @@ pub(super) fn current_stack_bounds() -> Option<Bounds> {
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn current_stack_bounds() -> Option<Bounds> {
+pub(in crate::implementation) fn current_stack_bounds() -> Option<Bounds> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
@@ -53,12 +53,12 @@ pub(super) fn current_stack_bounds() -> Option<Bounds> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-pub(super) fn current_stack_bounds() -> Option<Bounds> {
+pub(in crate::implementation) fn current_stack_bounds() -> Option<Bounds> {
     None
 }
 
 #[inline(never)]
-pub(super) fn has_space(bounds: Option<Bounds>) -> bool {
+pub(in crate::implementation) fn has_space(bounds: Option<Bounds>) -> bool {
     // Leave room for the next call's arguments and error handling in debug builds.
     const RESERVE: usize = 64 * 1024;
     let marker = 0_u8;

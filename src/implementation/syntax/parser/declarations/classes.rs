@@ -53,7 +53,7 @@ impl Parser<'_> {
                         .map(|field| (field.name.clone(), field.value.clone()))
                         .collect(),
                 };
-                self.types.insert(class_name.clone(), object);
+                self.insert_compound_type(line, header, class_name.clone(), object)?;
                 self.classes.insert(
                     class_name.clone(),
                     ClassDef {

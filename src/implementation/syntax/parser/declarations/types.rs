@@ -73,14 +73,16 @@ impl Parser<'_> {
                             format!("unsupported set element type `{element_type_name}`"),
                         )
                     })?;
-                self.types.insert(
+                self.insert_compound_type(
+                    line,
+                    header,
                     key,
                     Value::Set {
                         type_name: normalize(type_name),
                         element_type: Box::new(element_type),
                         values: Vec::new(),
                     },
-                );
+                )?;
                 self.at += 1;
                 return Ok(());
             }
@@ -175,13 +177,15 @@ impl Parser<'_> {
                         "record type must declare at least one field",
                     ));
                 }
-                self.types.insert(
+                self.insert_compound_type(
+                    line,
+                    header,
                     key,
                     Value::Record {
                         type_name: normalize(type_name),
                         fields,
                     },
-                );
+                )?;
                 return Ok(());
             }
             let upper = source.to_ascii_uppercase();
