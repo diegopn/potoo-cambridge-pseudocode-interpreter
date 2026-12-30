@@ -380,3 +380,39 @@ CALL Outer()
     assert!(!event.values.iter().any(|(name, _)| name == "secret"));
     assert_eq!(interpreter.host().0, ["5"]);
 }
+
+#[test]
+fn expanded_debug_values_keep_visible_paths_and_bound_large_arrays() {
+    let source = "CLASS Item\n DECLARE score : INTEGER\n PRIVATE DECLARE secret : INTEGER\nENDCLASS\nDECLARE item : Item\nDECLARE rows : ARRAY[1:40] OF INTEGER\nitem <- NEW Item()\nitem.score <- 7\nOUTPUT item.score";
+    let program = program(source);
+    let mut steps = Steps::default();
+    Interpreter::new(Capture::default())
+        .run_debug(&program, &mut steps)
+        .unwrap();
+    let event = steps.events.last().unwrap();
+    assert!(
+        event
+            .expanded_values
+            .iter()
+            .any(|(name, value)| name == "item.score" && value.display == "7")
+    );
+    assert!(
+        !event
+            .expanded_values
+            .iter()
+            .any(|(name, _)| name.contains("secret"))
+    );
+    assert!(
+        event
+            .expanded_values
+            .iter()
+            .any(|(name, _)| name == "rows[32]")
+    );
+    assert!(
+        !event
+            .expanded_values
+            .iter()
+            .any(|(name, _)| name == "rows[33]")
+    );
+    assert!(event.omitted_values);
+}

@@ -12,10 +12,10 @@ pub(super) fn builtin<H: Host>(
     runtime: &mut Runtime<'_, H>,
 ) -> Result<Option<Value>, RuntimeError> {
     let key = normalize(name);
-    if !matches!(
-        key.as_str(),
-        "length" | "right" | "mid" | "lcase" | "ucase" | "int" | "rand" | "eof"
-    ) {
+    if !crate::BUILTIN_FUNCTIONS
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(&key))
+    {
         return Ok(None);
     }
     let values = args

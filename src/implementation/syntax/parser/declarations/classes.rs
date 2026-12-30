@@ -65,13 +65,7 @@ impl Parser<'_> {
                 return Ok(());
             }
 
-            let (visibility, member) = if source.to_ascii_uppercase().starts_with("PRIVATE ") {
-                (Visibility::Private, source[8..].trim())
-            } else if source.to_ascii_uppercase().starts_with("PUBLIC ") {
-                (Visibility::Public, source[7..].trim())
-            } else {
-                (Visibility::Public, source.as_ref())
-            };
+            let (visibility, member) = class_member(source);
             let upper_member = member.to_ascii_uppercase();
             if upper_member.starts_with("PROCEDURE ") || upper_member.starts_with("FUNCTION ") {
                 let routine = self.routine(member_line, member)?;

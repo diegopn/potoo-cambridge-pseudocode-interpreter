@@ -43,11 +43,67 @@ pub(in crate::implementation) fn parse_date_text(source: &str) -> Option<Calenda
     (end == source.len()).then_some(date)
 }
 
+/// Scans a quoted token using the lexer’s escape and doubled-delimiter rules.
+/// The returned offset is a byte offset. An unfinished token ends at EOF.
+pub(super) fn scan_quoted(
+    source: &str,
+    start: usize,
+    cancelled: &dyn Fn() -> bool,
+    mut emit: impl FnMut(char),
+) -> Option<(usize, bool)> {
+    let quote = source.get(start..)?.chars().next()?;
+    let mut at = start + quote.len_utf8();
+    let mut next_check = at;
+    while at < source.len() {
+        if at >= next_check {
+            if cancelled() {
+                return None;
+            }
+            next_check = at.saturating_add(4096);
+        }
+        let character = source[at..].chars().next()?;
+        at += character.len_utf8();
+        if character == quote {
+            if source[at..].starts_with(quote) {
+                at += quote.len_utf8();
+                emit(quote);
+            } else {
+                return Some((at, true));
+            }
+        } else if quote == '"' && character == '\\' {
+            let Some(escaped) = source[at..].chars().next() else {
+                break;
+            };
+            at += escaped.len_utf8();
+            emit(match escaped {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                other => other,
+            });
+        } else {
+            emit(character);
+        }
+    }
+    Some((at, false))
+}
+
 pub(super) fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
+    lex_with_cancel(source, line, &|| false)
+}
+
+pub(in crate::implementation) fn lex_with_cancel(
+    source: &str,
+    line: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Token>, Diagnostic> {
     let mut at = 0;
     let mut column = 1;
     let mut tokens = Vec::new();
     while at < source.len() {
+        if cancelled() {
+            return Err(diag(line, column, "analysis cancelled"));
+        }
         let c = source[at..]
             .chars()
             .next()
@@ -60,74 +116,22 @@ pub(super) fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
         }
         if c == '"' || c == '\'' || c == 'ꞌ' {
             let quote = c;
-            at += c.len_utf8();
-            column += 1;
-            let content_start = at;
-            let mut segment_start = at;
-            let mut value: Option<String> = None;
-            let mut closed = false;
-            while at < source.len() {
-                let current = source[at..]
-                    .chars()
-                    .next()
-                    .expect("byte offset must point to a character boundary");
-                if current == quote {
-                    let next_at = at + current.len_utf8();
-                    let next = source.get(next_at..).and_then(|tail| tail.chars().next());
-                    if next == Some(quote) {
-                        value
-                            .get_or_insert_with(String::new)
-                            .push_str(&source[segment_start..at]);
-                        value
-                            .as_mut()
-                            .expect("quoted string initializes the value")
-                            .push(quote);
-                        at = next_at + quote.len_utf8();
-                        column += 2;
-                        segment_start = at;
-                        continue;
-                    }
-                    at = next_at;
-                    column += 1;
-                    closed = true;
-                    break;
-                }
-                if quote == '"' && current == '\\' {
-                    value
-                        .get_or_insert_with(String::new)
-                        .push_str(&source[segment_start..at]);
-                    at += current.len_utf8();
-                    column += 1;
-                    let Some(next) = source.get(at..).and_then(|tail| tail.chars().next()) else {
-                        break;
-                    };
-                    value
-                        .as_mut()
-                        .expect("escape initializes the string")
-                        .push(match next {
-                            'n' => '\n',
-                            'r' => '\r',
-                            't' => '\t',
-                            other => other,
-                        });
-                    at += next.len_utf8();
-                    column += 1;
-                    segment_start = at;
-                } else {
-                    at += current.len_utf8();
-                    column += 1;
-                }
-            }
+            let (end, closed) = scan_quoted(source, at, cancelled, |_| {})
+                .ok_or_else(|| diag(line, token_column, "analysis cancelled"))?;
             if !closed {
                 return Err(diag(line, token_column, "unterminated literal"));
             }
-            let value = match value {
-                Some(mut value) => {
-                    value.push_str(&source[segment_start..at - quote.len_utf8()]);
-                    value
-                }
-                None => source[content_start..at - quote.len_utf8()].to_owned(),
+            let content = &source[at + quote.len_utf8()..end - quote.len_utf8()];
+            let value = if content.contains(quote) || (quote == '"' && content.contains('\\')) {
+                let mut value = String::with_capacity(content.len());
+                scan_quoted(source, at, cancelled, |character| value.push(character))
+                    .ok_or_else(|| diag(line, token_column, "analysis cancelled"))?;
+                value
+            } else {
+                content.to_owned()
             };
+            column += source[at..end].chars().count();
+            at = end;
             if quote == '\'' || quote == 'ꞌ' {
                 let mut chars = value.chars();
                 let Some(character) = chars.next() else {
@@ -165,6 +169,9 @@ pub(super) fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
             let start = at;
             let mut decimal_points = 0;
             while at < source.len() {
+                if (at - start) % 4096 == 0 && cancelled() {
+                    return Err(diag(line, token_column, "analysis cancelled"));
+                }
                 let byte = source.as_bytes()[at];
                 if !byte.is_ascii_digit() && byte != b'.' {
                     break;
@@ -203,6 +210,9 @@ pub(super) fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
         if c.is_alphanumeric() || c == '_' {
             let start = at;
             while at < source.len() {
+                if (at - start) % 4096 == 0 && cancelled() {
+                    return Err(diag(line, token_column, "analysis cancelled"));
+                }
                 let character = source[at..]
                     .chars()
                     .next()

@@ -1,4 +1,13 @@
+mod conditions;
 mod declarations;
+mod editor;
+mod editor_expression;
+pub use conditions::{ConstantCondition, constant_conditions};
+pub use editor::{
+    EditorCall, EditorConstruct, EditorLine, EditorSymbol, editor_identifiers, inspect_call,
+    inspect_line,
+};
+pub use editor_expression::{EditorExpression, editor_expression};
 mod statements;
 
 use std::collections::HashMap;
@@ -72,21 +81,23 @@ pub fn parse(source: &str, edition: Edition) -> Result<Program, Vec<Diagnostic>>
     let mut body = Vec::new();
     while parser.at < parser.lines.len() {
         let (line, text) = parser.lines[parser.at];
-        if starts_with_ascii_case(&text, "DECLARE ") {
+        let head = editor::definition_head(text, false);
+        if head == Some(editor::DefinitionHead::Declare) {
             parser.at += 1;
             parser.declare(&text[8..], line).map_err(|e| vec![e])?;
-        } else if starts_with_ascii_case(&text, "TYPE ") {
+        } else if head == Some(editor::DefinitionHead::Type) {
             parser.type_definition(line, &text).map_err(|e| vec![e])?;
-        } else if starts_with_ascii_case(&text, "CLASS ") {
+        } else if head == Some(editor::DefinitionHead::Class) {
             parser.class_definition(line, &text).map_err(|e| vec![e])?;
-        } else if starts_with_ascii_case(&text, "DEFINE ") {
+        } else if head == Some(editor::DefinitionHead::Define) {
             parser.define(&text[7..], line).map_err(|e| vec![e])?;
-        } else if starts_with_ascii_case(&text, "CONSTANT ") {
+        } else if head == Some(editor::DefinitionHead::Constant) {
             parser.at += 1;
             parser.constant(&text[9..], line).map_err(|e| vec![e])?;
-        } else if starts_with_ascii_case(&text, "PROCEDURE ")
-            || starts_with_ascii_case(&text, "FUNCTION ")
-        {
+        } else if matches!(
+            head,
+            Some(editor::DefinitionHead::Procedure | editor::DefinitionHead::Function)
+        ) {
             let routine = parser.routine(line, &text).map_err(|e| vec![e])?;
             let key = normalize(&routine.name);
             if parser.routines.insert(key.clone(), routine).is_some() {
@@ -156,28 +167,48 @@ impl Parser<'_> {
 }
 
 fn strip_comment(source: &str) -> &str {
-    let bytes = source.as_bytes();
-    let mut quote = None;
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
-            if quote == Some(bytes[i]) && bytes.get(i + 1) == Some(&bytes[i]) {
-                i += 2;
-                continue;
-            }
-            quote = if quote == Some(bytes[i]) {
-                None
-            } else if quote.is_none() {
-                Some(bytes[i])
-            } else {
-                quote
-            };
-        } else if quote.is_none() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            return &source[..i];
+    let mut end = source.len();
+    visit_line_regions(source, &|| false, |range, literal, _| {
+        if !literal {
+            end = range.start;
         }
-        i += 1;
+    });
+    &source[..end]
+}
+
+/// Visits the quotes and line comments understood by the source lexer.
+pub(in crate::implementation) fn visit_line_regions(
+    source: &str,
+    cancelled: &dyn Fn() -> bool,
+    mut visit: impl FnMut(std::ops::Range<usize>, bool, bool),
+) -> bool {
+    let mut at = 0;
+    let mut next_check = 0;
+    while at < source.len() {
+        if at >= next_check {
+            if cancelled() {
+                return false;
+            }
+            next_check = at.saturating_add(4096);
+        }
+        let character = source[at..].chars().next().expect("character boundary");
+        if source[at..].starts_with("//") {
+            visit(at..source.len(), false, false);
+            break;
+        }
+        if matches!(character, '"' | '\'' | 'ꞌ') {
+            let start = at;
+            let Some((end, closed)) = super::lexer::scan_quoted(source, at, cancelled, |_| {})
+            else {
+                return false;
+            };
+            at = end;
+            visit(start..at, true, closed);
+        } else {
+            at += character.len_utf8();
+        }
     }
-    source
+    !cancelled()
 }
 
 fn starts_with_ascii_case(source: &str, prefix: &str) -> bool {
@@ -200,13 +231,92 @@ fn is_terminator(source: &str, keyword: &str) -> bool {
         .is_some_and(|character| character.is_whitespace())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatementHead {
+    If,
+    Case,
+    For,
+    While,
+    Repeat,
+    OpenFile,
+    ReadFile,
+    WriteFile,
+    CloseFile,
+    Seek,
+    GetRecord,
+    PutRecord,
+    Input,
+    Output,
+    Call,
+    Super,
+    Return,
+}
+
+fn statement_head(source: &str, partial: bool) -> Option<StatementHead> {
+    use StatementHead::*;
+    const HEADS: &[(&str, StatementHead)] = &[
+        ("IF ", If),
+        ("CASE OF ", Case),
+        ("FOR ", For),
+        ("WHILE ", While),
+        ("REPEAT", Repeat),
+        ("OPENFILE ", OpenFile),
+        ("READFILE ", ReadFile),
+        ("WRITEFILE ", WriteFile),
+        ("CLOSEFILE ", CloseFile),
+        ("SEEK ", Seek),
+        ("GETRECORD ", GetRecord),
+        ("PUTRECORD ", PutRecord),
+        ("INPUT ", Input),
+        ("OUTPUT ", Output),
+        ("CALL ", Call),
+        ("SUPER.", Super),
+        ("RETURN ", Return),
+    ];
+    HEADS.iter().find_map(|&(prefix, head)| {
+        let word = prefix
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or_default();
+        let matches = if head == Repeat {
+            eq(source, word)
+        } else if head == Return && eq(source, word) {
+            true
+        } else if partial {
+            source
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()
+                .is_some_and(|first| eq(first, word))
+        } else {
+            starts_with_ascii_case(source, prefix)
+        };
+        matches.then_some(head)
+    })
+}
+
+fn class_member(source: &str) -> (Visibility, &str) {
+    if starts_with_ascii_case(source, "PRIVATE ") {
+        (Visibility::Private, source[8..].trim())
+    } else if starts_with_ascii_case(source, "PUBLIC ") {
+        (Visibility::Public, source[7..].trim())
+    } else {
+        (Visibility::Public, source)
+    }
+}
+
+fn declaration_parts(source: &str) -> Option<(&str, &str)> {
+    let (name, type_text) = source.split_once(':')?;
+    let name = name.trim();
+    valid_identifier(name).then_some((name, type_text.trim()))
+}
+
 fn parse_declaration(
     source: &str,
     line: usize,
     types: &HashMap<String, Value>,
     raw_line: &str,
 ) -> Result<(String, Value), Diagnostic> {
-    let Some((name, type_text)) = source.split_once(':') else {
+    let Some((name, _)) = source.split_once(':') else {
         return Err(diag_at(
             line,
             raw_line,
@@ -215,15 +325,15 @@ fn parse_declaration(
         ));
     };
     let name = name.trim();
-    if !valid_identifier(name) {
+    let Some((_, type_text)) = declaration_parts(source) else {
         return Err(diag_at(line, raw_line, name, "invalid identifier"));
-    }
-    let value = default_value(type_text.trim(), types).ok_or_else(|| {
+    };
+    let value = default_value(type_text, types).ok_or_else(|| {
         diag_at(
             line,
             raw_line,
-            type_text.trim(),
-            format!("unsupported data type `{}`", type_text.trim()),
+            type_text,
+            format!("unsupported data type `{}`", type_text),
         )
     })?;
     Ok((normalize(name), value))
@@ -356,102 +466,33 @@ fn valid_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     let starts_with_letter = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
     let valid_characters = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    let reserved = [
-        "AND",
-        "ARRAY",
-        "BYREF",
-        "BYVAL",
-        "CALL",
-        "CASE",
-        "CLASS",
-        "CONSTANT",
-        "DECLARE",
-        "DEFINE",
-        "ELSE",
-        "ENDCASE",
-        "ENDCLASS",
-        "ENDFUNCTION",
-        "ENDIF",
-        "ENDPROCEDURE",
-        "ENDTYPE",
-        "ENDWHILE",
-        "FOR",
-        "FUNCTION",
-        "IF",
-        "NEXT",
-        "NOT",
-        "OR",
-        "OTHERWISE",
-        "PROCEDURE",
-        "REPEAT",
-        "RETURN",
-        "RETURNS",
-        "STEP",
-        "THEN",
-        "TO",
-        "TYPE",
-        "UNTIL",
-        "WHILE",
-        "DO",
-        "INPUT",
-        "OUTPUT",
-        "OPENFILE",
-        "CLOSEFILE",
-        "READFILE",
-        "WRITEFILE",
-        "SEEK",
-        "GETRECORD",
-        "PUTRECORD",
-        "TRUE",
-        "FALSE",
-        "INTEGER",
-        "REAL",
-        "CHAR",
-        "STRING",
-        "BOOLEAN",
-        "DATE",
-        "OF",
-        "NEW",
-        "SUPER",
-        "PRIVATE",
-        "PUBLIC",
-    ]
-    .iter()
-    .any(|word| name.eq_ignore_ascii_case(word));
+    let reserved = crate::RESERVED_WORDS
+        .iter()
+        .any(|word| name.eq_ignore_ascii_case(word));
     starts_with_letter && valid_characters && !reserved
 }
 
 fn split_commas(source: &str) -> Vec<&str> {
-    if !source.contains(',') {
-        return vec![source];
-    }
     let mut result = Vec::new();
-    let (mut start, mut depth, mut quote) = (0, 0_i32, None);
-    let mut chars = source.char_indices().peekable();
-    while let Some((byte, c)) = chars.next() {
-        if c == '"' || c == '\'' {
-            if quote == Some(c) && chars.peek().is_some_and(|(_, next)| *next == c) {
-                chars.next();
-                continue;
-            }
-            quote = if quote == Some(c) {
-                None
-            } else if quote.is_none() {
-                Some(c)
-            } else {
-                quote
-            };
-        } else if quote.is_none() {
-            match c {
-                '(' | '[' => depth += 1,
-                ')' | ']' => depth -= 1,
-                ',' if depth == 0 => {
-                    result.push(&source[start..byte]);
-                    start = byte + 1;
-                }
-                _ => {}
-            }
+    let (mut start, mut cursor, mut depth) = (0, 0, 0_i32);
+    while cursor < source.len() {
+        let character = source[cursor..].chars().next().expect("character boundary");
+        if matches!(character, '"' | '\'' | 'ꞌ') {
+            let (end, _) = super::lexer::scan_quoted(source, cursor, &|| false, |_| {})
+                .expect("uncancelled literal scan");
+            cursor = end;
+            continue;
         }
+        match character {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                result.push(&source[start..cursor]);
+                start = cursor + 1;
+            }
+            _ => {}
+        }
+        cursor += character.len_utf8();
     }
     result.push(&source[start..]);
     result
@@ -534,7 +575,9 @@ fn assignment_arrow(source: &str) -> Option<usize> {
             match c {
                 '(' | '[' => depth += 1,
                 ')' | ']' => depth -= 1,
-                '←' if depth == 0 => return Some(byte),
+                _ if depth == 0 && source[byte..].starts_with(crate::ASSIGNMENT_OPERATOR) => {
+                    return Some(byte);
+                }
                 '<' if depth == 0 && chars.peek().is_some_and(|(_, next)| *next == '-') => {
                     return Some(byte);
                 }
@@ -580,4 +623,12 @@ fn call_parts(
         .map(|s| parse_expression(s.trim(), line, raw_line))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((normalize(name), args))
+}
+
+/// Returns whether the named output command ends a line.
+pub fn editor_output_line_break(name: &str) -> Option<bool> {
+    if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    (statement_head(name, true) == Some(StatementHead::Output)).then_some(true)
 }

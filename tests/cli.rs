@@ -226,7 +226,7 @@ fn return_values_are_coerced_to_the_declared_type() {
 #[test]
 fn numeric_builtins_and_comparisons_preserve_integer_precision() {
     let output = run_source(
-        "OUTPUT INT(9007199254740993)\nOUTPUT 9007199254740993 = 9007199254740992.0\nOUTPUT 9007199254740993 > 9007199254740992.0\nOUTPUT -9007199254740993 < -9007199254740992.0",
+        "OUTPUT INT(9007199254740993)\nOUTPUT 9007199254740993 = 9007199254740992.0\nOUTPUT 9007199254740993 > 9007199254740992.0\nOUTPUT -9007199254740993 < (-9007199254740992.0)",
         &["--edition", "2026"],
         None,
     );

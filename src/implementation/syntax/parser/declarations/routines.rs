@@ -141,11 +141,11 @@ impl Parser<'_> {
         Ok(())
     }
 
-    pub(in crate::implementation::syntax::parser) fn routine(
+    pub(in crate::implementation::syntax::parser) fn routine_header(
         &mut self,
         line: usize,
         header: &str,
-    ) -> Result<Routine, Diagnostic> {
+    ) -> Result<(String, Vec<RoutineParameter>, Option<String>), Diagnostic> {
         let upper = header.to_ascii_uppercase();
         let is_function = upper.starts_with("FUNCTION ");
         let start = if is_function { 9 } else { 10 };
@@ -218,6 +218,16 @@ impl Parser<'_> {
         } else {
             None
         };
+        Ok((name, parameters, return_type))
+    }
+
+    pub(in crate::implementation::syntax::parser) fn routine(
+        &mut self,
+        line: usize,
+        header: &str,
+    ) -> Result<Routine, Diagnostic> {
+        let (name, parameters, return_type) = self.routine_header(line, header)?;
+        let is_function = return_type.is_some();
         let end = if is_function {
             "ENDFUNCTION"
         } else {

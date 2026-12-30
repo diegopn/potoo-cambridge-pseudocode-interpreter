@@ -39,22 +39,23 @@ impl Parser<'_> {
     }
 
     fn statement_inner(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
-        if starts_with_ascii_case(source, "IF ") {
+        let head = statement_head(source, false);
+        if head == Some(StatementHead::If) {
             return self.if_statement(line, source);
         }
-        if starts_with_ascii_case(source, "CASE OF ") {
+        if head == Some(StatementHead::Case) {
             return self.case_statement(line, source);
         }
-        if starts_with_ascii_case(source, "FOR ") {
+        if head == Some(StatementHead::For) {
             return self.for_statement(line, source);
         }
-        if starts_with_ascii_case(source, "WHILE ") {
+        if head == Some(StatementHead::While) {
             return self.while_statement(line, source);
         }
-        if eq(source, "REPEAT") {
+        if head == Some(StatementHead::Repeat) {
             return self.repeat_statement(line);
         }
-        if starts_with_ascii_case(source, "OPENFILE ") {
+        if head == Some(StatementHead::OpenFile) {
             let rest = source[9..].trim();
             let Some(for_at) = find_word(rest, "FOR") else {
                 return Err(self.error_at(line, source, "OPENFILE requires FOR and a file mode"));
@@ -75,7 +76,7 @@ impl Parser<'_> {
             };
             return Ok(Stmt::OpenFile(path, mode));
         }
-        if starts_with_ascii_case(source, "READFILE ") {
+        if head == Some(StatementHead::ReadFile) {
             let parts = split_commas(&source[9..]);
             if parts.len() != 2 {
                 return Err(self.error_at(
@@ -89,7 +90,7 @@ impl Parser<'_> {
                 parse_target(parts[1].trim(), line, self.raw_line(line))?,
             ));
         }
-        if starts_with_ascii_case(source, "WRITEFILE ") {
+        if head == Some(StatementHead::WriteFile) {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
                 return Err(self.error_at(
@@ -103,10 +104,10 @@ impl Parser<'_> {
                 self.expression(parts[1].trim(), line)?,
             ));
         }
-        if starts_with_ascii_case(source, "CLOSEFILE ") {
+        if head == Some(StatementHead::CloseFile) {
             return Ok(Stmt::CloseFile(self.expression(source[10..].trim(), line)?));
         }
-        if starts_with_ascii_case(source, "SEEK ") {
+        if head == Some(StatementHead::Seek) {
             let parts = split_commas(&source[5..]);
             if parts.len() != 2 {
                 return Err(self.error_at(line, source, "SEEK requires a file and record address"));
@@ -116,7 +117,7 @@ impl Parser<'_> {
                 self.expression(parts[1].trim(), line)?,
             ));
         }
-        if starts_with_ascii_case(source, "GETRECORD ") {
+        if head == Some(StatementHead::GetRecord) {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
                 return Err(self.error_at(
@@ -130,7 +131,7 @@ impl Parser<'_> {
                 parse_target(parts[1].trim(), line, self.raw_line(line))?,
             ));
         }
-        if starts_with_ascii_case(source, "PUTRECORD ") {
+        if head == Some(StatementHead::PutRecord) {
             let parts = split_commas(&source[10..]);
             if parts.len() != 2 {
                 return Err(self.error_at(
@@ -144,27 +145,27 @@ impl Parser<'_> {
                 self.expression(parts[1].trim(), line)?,
             ));
         }
-        if starts_with_ascii_case(source, "INPUT ") {
+        if head == Some(StatementHead::Input) {
             return Ok(Stmt::Input(parse_target(
                 source[6..].trim(),
                 line,
                 self.raw_line(line),
             )?));
         }
-        if starts_with_ascii_case(source, "OUTPUT ") {
+        if head == Some(StatementHead::Output) {
             let expressions = split_commas(&source[7..])
                 .into_iter()
                 .map(|s| self.expression(s.trim(), line))
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(Stmt::Output(expressions));
         }
-        if starts_with_ascii_case(source, "CALL ") {
+        if head == Some(StatementHead::Call) {
             return self.call_statement(line, source);
         }
-        if starts_with_ascii_case(source, "SUPER.") {
+        if head == Some(StatementHead::Super) {
             return self.super_call_statement(line, source);
         }
-        if source.eq_ignore_ascii_case("RETURN") || starts_with_ascii_case(source, "RETURN ") {
+        if head == Some(StatementHead::Return) {
             return self.return_statement(line, source);
         }
         if let Some(position) = assignment_arrow(source) {
@@ -296,7 +297,9 @@ impl Parser<'_> {
 
     fn for_statement(&mut self, line: usize, source: &str) -> Result<Stmt, Diagnostic> {
         let body_text = &source[4..];
-        let arrow = body_text.find('←').or_else(|| body_text.find("<-"));
+        let arrow = body_text
+            .find(crate::ASSIGNMENT_OPERATOR)
+            .or_else(|| body_text.find("<-"));
         let Some(arrow) = arrow else {
             return Err(self.error_at(line, source, "FOR requires an assignment arrow"));
         };

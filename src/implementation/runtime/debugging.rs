@@ -21,6 +21,10 @@ pub struct DebugEvent {
     pub line: usize,
     pub depth: usize,
     pub values: Vec<(String, DebugValue)>,
+    /// Visible scalar leaves with their source-level field and index paths.
+    pub expanded_values: Vec<(String, DebugValue)>,
+    /// True when the bounded expansion omitted values.
+    pub omitted_values: bool,
 }
 
 /// Implementations may block in `before_statement` to await a user action.
@@ -99,39 +103,32 @@ impl<H: Host> Runtime<'_, H> {
                 raw.push((name, value));
             }
         }
+        let mut expanded_values = Vec::new();
+        let mut omitted_values = false;
+        for (name, value) in &raw {
+            self.debug_expand(
+                name,
+                value,
+                &targets,
+                variables,
+                &mut expanded_values,
+                &mut omitted_values,
+                0,
+            );
+        }
         let values = raw
             .into_iter()
             .map(|(name, value)| {
-                let pointer_target = if let Value::Pointer {
-                    address: Some(address),
-                    target_type,
-                    ..
-                } = &value
-                {
-                    self.pointers.get(address).cloned().and_then(|target| {
-                        let name = self.debug_target_name(&target, &targets, variables)?;
-                        self.target_value(&target, variables)
-                            .ok()
-                            .filter(|value| value_type_signature(value) == *target_type)
-                            .map(|_| name)
-                    })
-                } else {
-                    None
-                };
-                let display = self.debug_display(&value);
-                (
-                    name,
-                    DebugValue {
-                        display,
-                        pointer_target,
-                    },
-                )
+                let display = self.debug_value(&value, &targets, variables);
+                (name, display)
             })
             .collect();
         let event = DebugEvent {
             line,
             depth: self.recursion_depth,
             values,
+            expanded_values,
+            omitted_values,
         };
         match self
             .debugger
@@ -148,6 +145,149 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         self.debug_poll()
+    }
+
+    fn debug_value(
+        &mut self,
+        value: &Value,
+        targets: &[(String, Target)],
+        variables: &mut HashMap<String, Value>,
+    ) -> DebugValue {
+        let pointer_target = if let Value::Pointer {
+            address: Some(address),
+            target_type,
+            ..
+        } = value
+        {
+            self.pointers.get(address).cloned().and_then(|target| {
+                let name = self.debug_target_name(&target, targets, variables)?;
+                self.target_value(&target, variables)
+                    .ok()
+                    .filter(|value| value_type_signature(value) == *target_type)
+                    .map(|_| name)
+            })
+        } else {
+            None
+        };
+        DebugValue {
+            display: self.debug_display(value),
+            pointer_target,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn debug_expand(
+        &mut self,
+        name: &str,
+        value: &Value,
+        targets: &[(String, Target)],
+        variables: &mut HashMap<String, Value>,
+        output: &mut Vec<(String, DebugValue)>,
+        omitted: &mut bool,
+        depth: usize,
+    ) {
+        if output.len() >= 128 || depth >= 8 {
+            *omitted = true;
+            return;
+        }
+        match value {
+            Value::Record { fields, .. } => {
+                for (field, value) in fields {
+                    self.debug_expand(
+                        &format!("{name}.{field}"),
+                        value,
+                        targets,
+                        variables,
+                        output,
+                        omitted,
+                        depth + 1,
+                    );
+                    if output.len() >= 128 {
+                        break;
+                    }
+                }
+            }
+            Value::Object { class_name, fields } => {
+                for (field, value) in fields {
+                    let visible = self
+                        .program
+                        .classes
+                        .get(class_name)
+                        .and_then(|class| class.fields.iter().find(|item| item.name == *field))
+                        .is_some_and(|item| {
+                            item.visibility == Visibility::Public
+                                || self.debug_owner.as_deref() == Some(item.owner.as_str())
+                        });
+                    if visible {
+                        self.debug_expand(
+                            &format!("{name}.{field}"),
+                            value,
+                            targets,
+                            variables,
+                            output,
+                            omitted,
+                            depth + 1,
+                        );
+                    }
+                    if output.len() >= 128 {
+                        break;
+                    }
+                }
+            }
+            Value::Array { bounds, values } => {
+                if values.len() > 32 {
+                    *omitted = true;
+                }
+                for (offset, value) in values.iter().take(32).enumerate() {
+                    if output.len() >= 128 {
+                        *omitted = true;
+                        break;
+                    }
+                    let mut remainder = offset;
+                    let mut indices = Vec::with_capacity(bounds.len());
+                    for &(low, high) in bounds.iter().rev() {
+                        let width = (high - low + 1) as usize;
+                        if width == 0 {
+                            *omitted = true;
+                            return;
+                        }
+                        indices.push((low + (remainder % width) as i64).to_string());
+                        remainder /= width;
+                    }
+                    indices.reverse();
+                    self.debug_expand(
+                        &format!("{name}[{}]", indices.join(",")),
+                        value,
+                        targets,
+                        variables,
+                        output,
+                        omitted,
+                        depth + 1,
+                    );
+                }
+            }
+            Value::Set { values, .. } => {
+                if values.len() > 32 {
+                    *omitted = true;
+                }
+                for (index, value) in values.iter().take(32).enumerate() {
+                    if output.len() >= 128 {
+                        *omitted = true;
+                        break;
+                    }
+                    self.debug_expand(
+                        &format!("{name}[{index}]"),
+                        value,
+                        targets,
+                        variables,
+                        output,
+                        omitted,
+                        depth + 1,
+                    );
+                }
+            }
+            _ => output.push((name.to_owned(), self.debug_value(value, targets, variables))),
+        }
     }
 
     fn debug_target_name(
@@ -206,36 +346,61 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     fn debug_display(&self, value: &Value) -> String {
-        match value {
-            Value::Object { class_name, fields } => {
-                let visible = fields
-                    .iter()
-                    .filter(|(name, _)| {
-                        self.program
-                            .classes
-                            .get(class_name)
-                            .and_then(|class| class.fields.iter().find(|field| &field.name == name))
-                            .is_some_and(|field| {
-                                field.visibility == Visibility::Public
-                                    || self.debug_owner.as_deref() == Some(field.owner.as_str())
-                            })
-                    })
-                    .map(|(name, value)| format!("{name}: {}", self.debug_display(value)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{class_name} {{{visible}}}")
+        fn display<H: Host>(
+            runtime: &Runtime<'_, H>,
+            value: &Value,
+            depth: usize,
+            budget: &mut usize,
+        ) -> String {
+            if depth >= 8 || *budget == 0 {
+                return "…".into();
             }
-            Value::Record { fields, .. } => fields
-                .iter()
-                .map(|(name, value)| format!("{name}: {}", self.debug_display(value)))
-                .collect::<Vec<_>>()
-                .join(", "),
-            Value::Array { values, .. } | Value::Set { values, .. } => values
-                .iter()
-                .map(|value| self.debug_display(value))
-                .collect::<Vec<_>>()
-                .join(", "),
-            _ => value.to_string(),
+            *budget -= 1;
+            let text = match value {
+                Value::Object { class_name, fields } => {
+                    let visible = fields
+                        .iter()
+                        .filter(|(name, _)| {
+                            runtime
+                                .program
+                                .classes
+                                .get(class_name)
+                                .and_then(|class| {
+                                    class.fields.iter().find(|field| &field.name == name)
+                                })
+                                .is_some_and(|field| {
+                                    field.visibility == Visibility::Public
+                                        || runtime.debug_owner.as_deref()
+                                            == Some(field.owner.as_str())
+                                })
+                        })
+                        .take(32)
+                        .map(|(name, value)| {
+                            format!("{name}: {}", display(runtime, value, depth + 1, budget))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{class_name} {{{visible}}}")
+                }
+                Value::Record { fields, .. } => fields
+                    .iter()
+                    .take(32)
+                    .map(|(name, value)| {
+                        format!("{name}: {}", display(runtime, value, depth + 1, budget))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                Value::Array { values, .. } | Value::Set { values, .. } => values
+                    .iter()
+                    .take(32)
+                    .map(|value| display(runtime, value, depth + 1, budget))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                Value::String(value) => value.chars().take(4096).collect(),
+                _ => value.to_string(),
+            };
+            text.chars().take(4096).collect()
         }
+        display(self, value, 0, &mut 128)
     }
 }

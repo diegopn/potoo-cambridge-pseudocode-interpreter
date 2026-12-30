@@ -66,6 +66,11 @@ impl ExprParser {
                 break;
             }
             self.at += 1;
+            if matches!(self.current().kind, Tk::Plus | Tk::Minus) {
+                return Err(self.error(
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                ));
+            }
             let right = self.expression(precedence + 1)?;
             left = Expr::Binary(Box::new(left), op, Box::new(right));
         }
