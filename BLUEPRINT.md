@@ -4,7 +4,7 @@
 
 Implements Cambridge-style pseudocode with parsing for declarations, classes, routines and statements, followed by analysis and runtime operations. This document describes the current local implementation and the boundaries future changes should preserve. The interpreter remains an independent Rust crate; IDE adapters and cross-interpreter orchestration belong outside this repository.
 
-- Package: `potoo-cambridge-pseudocode-interpreter` `0.5.0`
+- Package: `potoo-cambridge-pseudocode-interpreter` `0.6.0`
 - License: `GPL-3.0-or-later`
 - Repository: https://github.com/diegopn/potoo-cambridge-pseudocode-interpreter
 - Executable target(s):
