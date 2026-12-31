@@ -89,13 +89,22 @@ pub(super) fn scan_quoted(
 }
 
 pub(super) fn lex(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
-    lex_with_cancel(source, line, &|| false)
+    lex_with_options(source, line, &|| false, true)
 }
 
-pub(in crate::implementation) fn lex_with_cancel(
+pub(in crate::implementation) fn lex_for_editor(
     source: &str,
     line: usize,
     cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Token>, Diagnostic> {
+    lex_with_options(source, line, cancelled, false)
+}
+
+fn lex_with_options(
+    source: &str,
+    line: usize,
+    cancelled: &dyn Fn() -> bool,
+    capture_strings: bool,
 ) -> Result<Vec<Token>, Diagnostic> {
     let mut at = 0;
     let mut column = 1;
@@ -122,7 +131,9 @@ pub(in crate::implementation) fn lex_with_cancel(
                 return Err(diag(line, token_column, "unterminated literal"));
             }
             let content = &source[at + quote.len_utf8()..end - quote.len_utf8()];
-            let value = if content.contains(quote) || (quote == '"' && content.contains('\\')) {
+            let value = if !capture_strings && quote == '"' {
+                String::new()
+            } else if content.contains(quote) || (quote == '"' && content.contains('\\')) {
                 let mut value = String::with_capacity(content.len());
                 scan_quoted(source, at, cancelled, |character| value.push(character))
                     .ok_or_else(|| diag(line, token_column, "analysis cancelled"))?;

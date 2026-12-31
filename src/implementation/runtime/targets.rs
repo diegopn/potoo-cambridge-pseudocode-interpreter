@@ -92,19 +92,7 @@ impl<H: Host> Runtime<'_, H> {
                 .cloned()
                 .ok_or_else(|| runtime_error(format!("undefined variable `{name}`"))),
             Target::Index(name, indices) | Target::StorageIndex(name, indices) => {
-                let bounds = match variables.get(name) {
-                    Some(Value::Array { bounds, .. }) => bounds.clone(),
-                    Some(_) => return Err(runtime_error(format!("`{name}` is not an array"))),
-                    None => return Err(runtime_error(format!("undefined array `{name}`"))),
-                };
-                let offset = array_offset(&bounds, indices, variables, self)?;
-                let Some(Value::Array { values, .. }) = variables.get(name) else {
-                    return Err(runtime_error(format!("`{name}` is not an array")));
-                };
-                values
-                    .get(offset)
-                    .cloned()
-                    .ok_or_else(|| runtime_error("array index out of bounds"))
+                self.indexed_value(name, indices, variables)
             }
             Target::Field(base, field) => {
                 let value = self.target_value(base, variables)?;
@@ -144,6 +132,49 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    fn named_array_offset(
+        &mut self,
+        name: &str,
+        indices: &[Expr],
+        variables: &mut HashMap<String, Value>,
+    ) -> Result<usize, RuntimeError> {
+        let bounds = match variables.get(name) {
+            Some(Value::Array { bounds, .. }) => bounds,
+            Some(_) => return Err(runtime_error(format!("`{name}` is not an array"))),
+            None => return Err(runtime_error(format!("undefined array `{name}`"))),
+        };
+        // Index expressions can change variables, so take a bounds snapshot first.
+        match bounds.as_slice() {
+            [bound] => {
+                let bound = *bound;
+                return array_offset(std::slice::from_ref(&bound), indices, variables, self);
+            }
+            [first, second] => {
+                let bounds = [*first, *second];
+                return array_offset(&bounds, indices, variables, self);
+            }
+            _ => {}
+        }
+        let bounds = bounds.clone();
+        array_offset(&bounds, indices, variables, self)
+    }
+
+    pub(super) fn indexed_value(
+        &mut self,
+        name: &str,
+        indices: &[Expr],
+        variables: &mut HashMap<String, Value>,
+    ) -> Result<Value, RuntimeError> {
+        let offset = self.named_array_offset(name, indices, variables)?;
+        let Some(Value::Array { values, .. }) = variables.get(name) else {
+            return Err(runtime_error(format!("`{name}` is not an array")));
+        };
+        values
+            .get(offset)
+            .cloned()
+            .ok_or_else(|| runtime_error("array index out of bounds"))
+    }
+
     pub(super) fn assign_target(
         &mut self,
         target: &Target,
@@ -162,12 +193,7 @@ impl<H: Host> Runtime<'_, H> {
                 Ok(())
             }
             Target::Index(name, indices) | Target::StorageIndex(name, indices) => {
-                let bounds = match variables.get(name) {
-                    Some(Value::Array { bounds, .. }) => bounds.clone(),
-                    Some(_) => return Err(runtime_error(format!("`{name}` is not an array"))),
-                    None => return Err(runtime_error(format!("undefined array `{name}`"))),
-                };
-                let offset = array_offset(&bounds, indices, variables, self)?;
+                let offset = self.named_array_offset(name, indices, variables)?;
                 let Some(Value::Array { values, .. }) = variables.get_mut(name) else {
                     return Err(runtime_error(format!("`{name}` is not an array")));
                 };

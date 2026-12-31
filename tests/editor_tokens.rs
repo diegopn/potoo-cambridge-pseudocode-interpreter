@@ -40,3 +40,21 @@ fn cancellation_interrupts_even_long_tokens() {
     };
     assert!(editor_tokens(&"a".repeat(100_000), &cancelled).is_none());
 }
+
+#[test]
+fn skips_long_unicode_strings_and_keeps_character_literals_validated() {
+    let source = format!("OUTPUT \"{}\" IF x < 2", "é🧮".repeat(250_000));
+    assert_eq!(
+        tokens(&source),
+        vec![
+            ("OUTPUT".into(), Kind::Keyword),
+            ("IF".into(), Kind::Keyword),
+            ("x".into(), Kind::Identifier),
+            ("2".into(), Kind::Number),
+        ]
+    );
+    assert_eq!(
+        tokens("OUTPUT 'é' IF 2").last(),
+        Some(&("2".into(), Kind::Number))
+    );
+}

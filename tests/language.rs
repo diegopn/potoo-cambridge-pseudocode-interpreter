@@ -456,3 +456,24 @@ CALL Update()
         assert_eq!(execution.variables.get("result"), Some(&Value::Integer(10)));
     }
 }
+
+#[test]
+fn two_dimensional_indices_evaluate_left_to_right() {
+    let source = "DECLARE cells : ARRAY[1:2,1:2] OF INTEGER\nDECLARE counter : INTEGER\nFUNCTION Advance() RETURNS INTEGER\n counter <- counter + 1\n RETURN counter\nENDFUNCTION\ncounter <- 0\ncells[Advance(),Advance()] <- 7\n";
+    let program = parse(source, Edition::Cambridge2026).unwrap();
+    check(&program).unwrap();
+    let execution = Interpreter::new(QuietHost).run(&program).unwrap();
+    assert_eq!(execution.variables.get("counter"), Some(&Value::Integer(2)));
+    let Some(Value::Array { values, .. }) = execution.variables.get("cells") else {
+        panic!("missing array");
+    };
+    assert_eq!(values[1], Value::Integer(7));
+}
+
+#[test]
+fn checks_duplicate_names_across_parameters_and_local_declarations() {
+    let source = "PROCEDURE P(value : INTEGER)\n DECLARE VALUE : INTEGER\nENDPROCEDURE";
+    let program = parse(source, Edition::Cambridge2026).expect("source should parse");
+    let errors = check(&program).expect_err("duplicate name should be rejected");
+    assert!(errors[0].message.contains("declared more than once"));
+}

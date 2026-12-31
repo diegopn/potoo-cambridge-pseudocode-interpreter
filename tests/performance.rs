@@ -130,4 +130,58 @@ fn parsing_and_runtime_avoid_repeated_source_and_identifier_allocations() {
         allocated < 2_000_000,
         "indexed access allocated {allocated} bytes"
     );
+    let zeros = std::iter::repeat_n("0", 8).collect::<Vec<_>>().join(" + ");
+    let source = format!(
+        "DECLARE cells : ARRAY[1:1] OF INTEGER\nDECLARE i : INTEGER\nDECLARE total : INTEGER\nFOR i <- 1 TO 500\n total <- total + cells[1 + {zeros}]\nNEXT i"
+    );
+    let program = parse(&source, Edition::Cambridge2026).expect("indexed loop should parse");
+    check(&program).expect("indexed loop should pass semantic checks");
+    ALLOCATED_BYTES.store(0, Ordering::Relaxed);
+    let execution = Interpreter::new(QuietHost)
+        .run_owned(program)
+        .expect("indexed loop should run");
+    let allocated = ALLOCATED_BYTES.load(Ordering::Relaxed);
+    assert_eq!(execution.variables.get("total"), Some(&Value::Integer(0)));
+    assert!(
+        allocated < 50_000,
+        "repeated indexing allocated {allocated} bytes while evaluating a borrowed expression"
+    );
+
+    let source = "DECLARE cells : ARRAY[1:1] OF INTEGER\nDECLARE i : INTEGER\nDECLARE total : INTEGER\nFOR i <- 1 TO 5000\n total <- total + cells[1]\n cells[1] <- total\nNEXT i";
+    let program = parse(source, Edition::Cambridge2026).unwrap();
+    check(&program).unwrap();
+    ALLOCATED_BYTES.store(0, Ordering::Relaxed);
+    let execution = Interpreter::new(QuietHost).run_owned(program).unwrap();
+    let allocated = ALLOCATED_BYTES.load(Ordering::Relaxed);
+    assert_eq!(execution.variables.get("total"), Some(&Value::Integer(0)));
+    assert!(
+        allocated < 16_000,
+        "one-dimensional indexing allocated {allocated} bytes"
+    );
+
+    let source = "DECLARE cells : ARRAY[1:2,1:2] OF INTEGER\nDECLARE i : INTEGER\nDECLARE total : INTEGER\nFOR i <- 1 TO 5000\n total <- total + cells[1,1]\n cells[1,1] <- total\nNEXT i";
+    let program = parse(source, Edition::Cambridge2026).unwrap();
+    check(&program).unwrap();
+    ALLOCATED_BYTES.store(0, Ordering::Relaxed);
+    let execution = Interpreter::new(QuietHost).run_owned(program).unwrap();
+    let allocated = ALLOCATED_BYTES.load(Ordering::Relaxed);
+    assert_eq!(execution.variables.get("total"), Some(&Value::Integer(0)));
+    assert!(
+        allocated < 16_000,
+        "two-dimensional indexing allocated {allocated} bytes"
+    );
+    let source = format!(
+        "IF \"{}\" AND TRUE THEN\n OUTPUT 1\nENDIF",
+        "a".repeat(1_000_000)
+    );
+    let program = parse(&source, Edition::Cambridge2026).unwrap();
+    ALLOCATED_BYTES.store(0, Ordering::Relaxed);
+    let result = Interpreter::new(QuietHost).run(&program);
+    let allocated = ALLOCATED_BYTES.load(Ordering::Relaxed);
+    assert_eq!(result.err().unwrap().message, "BOOLEAN value expected");
+    eprintln!("invalid boolean allocations: {allocated} bytes");
+    assert!(
+        allocated < 1_500_000,
+        "invalid boolean allocated {allocated} bytes"
+    );
 }

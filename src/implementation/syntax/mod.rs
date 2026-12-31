@@ -2,7 +2,7 @@ mod expressions;
 mod lexer;
 mod parser;
 
-pub(in crate::implementation) use lexer::lex_with_cancel;
+pub(in crate::implementation) use lexer::lex_for_editor;
 pub(super) use lexer::parse_date_text;
 pub(in crate::implementation) use parser::visit_line_regions;
 pub use parser::{
