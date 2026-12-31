@@ -45,7 +45,7 @@ pub fn editor_tokens(source: &str, cancelled: &dyn Fn() -> bool) -> Option<Vec<E
                 return None;
             }
             let rest = &line[byte_base..];
-            let (chunk, tokens, skip) = match syntax::lex_with_cancel(rest, 1, cancelled) {
+            let (chunk, tokens, skip) = match syntax::lex_for_editor(rest, 1, cancelled) {
                 Ok(tokens) => (rest, tokens, 0),
                 Err(error) => {
                     if cancelled() {
@@ -56,7 +56,7 @@ pub fn editor_tokens(source: &str, cancelled: &dyn Fn() -> bool) -> Option<Vec<E
                         .nth(error.span.column.checked_sub(1)?)?
                         .0;
                     let chunk = &rest[..start];
-                    let tokens = syntax::lex_with_cancel(chunk, 1, cancelled).ok()?;
+                    let tokens = syntax::lex_for_editor(chunk, 1, cancelled).ok()?;
                     let character = rest[start..].chars().next()?;
                     // A malformed literal consumes the remainder of its line.
                     let skip = if matches!(character, '"' | '\'' | 'ꞌ') {
@@ -104,7 +104,10 @@ fn append_tokens(
         }
         let (kind, length) = match &token.kind {
             Tk::Name(word) => (
-                if COMPLETION_KEYWORDS.contains(&word.to_ascii_uppercase().as_str()) {
+                if COMPLETION_KEYWORDS
+                    .iter()
+                    .any(|keyword| word.eq_ignore_ascii_case(keyword))
+                {
                     EditorTokenKind::Keyword
                 } else {
                     EditorTokenKind::Identifier

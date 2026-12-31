@@ -33,20 +33,19 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
                 )]);
             }
         }
-        let mut declared = Vec::new();
+        let mut declared = std::collections::HashSet::new();
         for parameter in &routine.parameters {
             let name = normalize(&parameter.name);
-            if declared.contains(&name) {
+            if !declared.insert(name.clone()) {
                 return Err(vec![diag(
                     routine.line,
                     1,
                     format!("identifier `{}` is declared more than once", parameter.name),
                 )]);
             }
-            declared.push(name);
         }
         for (name, _) in declared_local_initializers(&routine.body) {
-            if declared.contains(&name) {
+            if !declared.insert(name.clone()) {
                 return Err(vec![diag(
                     routine.line,
                     1,
@@ -56,10 +55,9 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
                     ),
                 )]);
             }
-            declared.push(name);
         }
         for (name, _) in declared_local_constants(&routine.body) {
-            if declared.contains(&name) {
+            if !declared.insert(name.clone()) {
                 return Err(vec![diag(
                     routine.line,
                     1,
@@ -69,7 +67,6 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
                     ),
                 )]);
             }
-            declared.push(name);
         }
         if routine.return_type.is_some() && !contains_return(&routine.body) {
             return Err(vec![diag(

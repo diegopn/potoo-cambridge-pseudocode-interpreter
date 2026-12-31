@@ -172,9 +172,9 @@ pub(super) fn as_integer(value: Value) -> Result<i64, RuntimeError> {
         _ => Err(runtime_error("INTEGER value expected")),
     }
 }
-pub(super) fn as_bool(value: Value) -> Result<bool, RuntimeError> {
+pub(super) fn as_bool(value: &Value) -> Result<bool, RuntimeError> {
     if let Value::Boolean(b) = value {
-        Ok(b)
+        Ok(*b)
     } else {
         Err(runtime_error("BOOLEAN value expected"))
     }
@@ -313,8 +313,8 @@ pub(super) fn binary(left: Value, op: Op, right: Value) -> Result<Value, Runtime
                 _ => !ordering.is_lt(),
             }))
         }
-        And => Ok(Value::Boolean(as_bool(left)? && as_bool(right)?)),
-        Or => Ok(Value::Boolean(as_bool(left)? || as_bool(right)?)),
+        And => Ok(Value::Boolean(as_bool(&left)? && as_bool(&right)?)),
+        Or => Ok(Value::Boolean(as_bool(&left)? || as_bool(&right)?)),
     }
 }
 

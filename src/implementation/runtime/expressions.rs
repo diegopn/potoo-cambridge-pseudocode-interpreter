@@ -48,7 +48,19 @@ impl<H: Host> Runtime<'_, H> {
                     .ok_or_else(|| runtime_error(format!("undefined identifier `{name}`")))
             }
             Expr::Index(name, indices) => {
-                self.target_value(&Target::Index(normalize(name), indices.clone()), variables)
+                let name = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                    std::borrow::Cow::Owned(normalize(name))
+                } else {
+                    std::borrow::Cow::Borrowed(name.as_str())
+                };
+                if self.references.contains_key(name.as_ref()) {
+                    self.target_value(
+                        &Target::Index(name.into_owned(), indices.clone()),
+                        variables,
+                    )
+                } else {
+                    self.indexed_value(&name, indices, variables)
+                }
             }
             Expr::Field(_, _) | Expr::NestedIndex(_, _) => {
                 let target = expression_target(expression)?;
@@ -87,15 +99,15 @@ impl<H: Host> Runtime<'_, H> {
                 let value = self.evaluate(variables, value)?;
                 match op {
                     Unary::Negate => negate(value),
-                    Unary::Not => Ok(Value::Boolean(!as_bool(value)?)),
+                    Unary::Not => Ok(Value::Boolean(!as_bool(&value)?)),
                 }
             }
             Expr::Binary(left, op, right) => {
                 let left = self.evaluate(variables, left)?;
-                if matches!(op, Op::And) && !as_bool(left.clone())? {
+                if matches!(op, Op::And) && !as_bool(&left)? {
                     return Ok(Value::Boolean(false));
                 }
-                if matches!(op, Op::Or) && as_bool(left.clone())? {
+                if matches!(op, Op::Or) && as_bool(&left)? {
                     return Ok(Value::Boolean(true));
                 }
                 let right = self.evaluate(variables, right)?;

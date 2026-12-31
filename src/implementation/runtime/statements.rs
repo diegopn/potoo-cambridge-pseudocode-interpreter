@@ -209,7 +209,7 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Flow, RuntimeError> {
         match statement {
             Stmt::If(condition, yes, no) => {
-                let branch = if as_bool(self.evaluate(variables, condition)?)? {
+                let branch = if as_bool(&self.evaluate(variables, condition)?)? {
                     yes
                 } else {
                     no
@@ -231,8 +231,8 @@ impl<H: Host> Runtime<'_, H> {
                     let lower = self.evaluate(variables, lower)?;
                     let matches = if let Some(upper) = &arm.upper {
                         let upper = self.evaluate(variables, upper)?;
-                        let above = as_bool(binary(selected.clone(), Op::Ge, lower)?)?;
-                        let below = as_bool(binary(selected.clone(), Op::Le, upper)?)?;
+                        let above = as_bool(&binary(selected.clone(), Op::Ge, lower)?)?;
+                        let below = as_bool(&binary(selected.clone(), Op::Le, upper)?)?;
                         above && below
                     } else {
                         values_equal(&selected, &lower)
@@ -291,7 +291,7 @@ impl<H: Host> Runtime<'_, H> {
                         self.debug_before(line, variables)?;
                     }
                     first = false;
-                    if !as_bool(self.evaluate(variables, condition)?)? {
+                    if !as_bool(&self.evaluate(variables, condition)?)? {
                         break;
                     }
                     self.loop_tick()?;
@@ -313,7 +313,7 @@ impl<H: Host> Runtime<'_, H> {
                         Flow::Next => {}
                         flow @ Flow::Return(_) => return Ok(flow),
                     }
-                    if as_bool(self.evaluate(variables, condition)?)? {
+                    if as_bool(&self.evaluate(variables, condition)?)? {
                         break;
                     }
                 }
